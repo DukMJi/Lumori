@@ -29,6 +29,13 @@ final class AppDelegate:
         Messaging.messaging()
             .delegate = self
 
+        // Lumori does not request notification permission here.
+        //
+        // This only registers the app with APNs so Firebase Messaging
+        // can obtain a valid device token. The user-facing notification
+        // authorization remains separate.
+        application.registerForRemoteNotifications()
+
         return true
     }
 
@@ -45,6 +52,41 @@ final class AppDelegate:
         print(
             "📲 APNs device token registered"
         )
+
+        // Now that Firebase has the APNs token, explicitly request the
+        // current FCM token. This avoids requesting it too early during
+        // application startup.
+        Messaging.messaging().token {
+            token,
+            error in
+
+            if let error {
+                print(
+                    "🔥 Unable to retrieve FCM token after APNs registration:",
+                    error.localizedDescription
+                )
+
+                return
+            }
+
+            guard let token else {
+                return
+            }
+
+            print(
+                "📨 FCM token received:"
+            )
+
+            print(token)
+
+            Task {
+                await NotificationManager
+                    .shared
+                    .handleFCMToken(
+                        token
+                    )
+            }
+        }
     }
 
     func application(
@@ -70,7 +112,7 @@ final class AppDelegate:
         }
 
         print(
-            "📨 FCM token received:"
+            "📨 FCM token refreshed:"
         )
 
         print(
@@ -100,6 +142,7 @@ final class AppDelegate:
 
          We show the banner but do not request sound here.
          */
+
         completionHandler([
             .banner
         ])

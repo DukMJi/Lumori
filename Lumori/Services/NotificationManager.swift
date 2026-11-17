@@ -4,14 +4,18 @@ import UserNotifications
 import UIKit
 import FirebaseAuth
 import FirebaseFirestore
+import FirebaseMessaging
 
 // MARK: - Notification Manager
 
 /// Manages Lumori's notification preference, iOS permission,
 /// Firebase Messaging token, and device registration.
 ///
-/// Lumori keeps beacon notifications off by default.
-/// Permission is requested only after the user explicitly enables them.
+/// Beacon notifications are reserved for Lumori+.
+///
+/// During the initial Free release, Lumori keeps notification
+/// registrations disabled while preserving the notification
+/// infrastructure for a future Lumori+ release.
 @MainActor
 final class NotificationManager: ObservableObject {
 
@@ -53,20 +57,97 @@ final class NotificationManager: ObservableObject {
 
     init() {
 
-        isEnabled =
-            UserDefaults.standard
-                .bool(
-                    forKey:
-                        preferenceKey
-                )
+        // Notifications are unavailable in the initial
+        // Free release of Lumori.
+        isEnabled = false
+
+        UserDefaults.standard.set(
+            false,
+            forKey: preferenceKey
+        )
 
         Task {
             await refreshAuthorizationStatus()
+            await enforceFreeReleaseNotificationPolicy()
+        }
+    }
+
+    // MARK: - Free Release Policy
+
+    /// Ensures this device cannot receive beacon notifications
+    /// while Lumori+ is still unavailable.
+    func enforceFreeReleaseNotificationPolicy() async {
+
+        isEnabled = false
+
+        savePreference(false)
+
+        guard Auth.auth().currentUser != nil else {
+            print(
+                "🔕 Free notification policy waiting for Firebase user"
+            )
+            return
+        }
+
+        if latestFCMToken == nil {
+            latestFCMToken =
+                await fetchCurrentFCMToken()
+        }
+
+        guard latestFCMToken != nil else {
+            print(
+                "🔕 Free notification policy waiting for FCM token"
+            )
+            return
+        }
+
+        let didUpdate =
+            await updateDeviceRegistration(
+                notificationsEnabled: false
+            )
+
+        if didUpdate {
+            print(
+                "🔕 Free notification policy applied"
+            )
+        }
+    }
+
+    // MARK: - FCM Token Fetch
+
+    private func fetchCurrentFCMToken() async -> String? {
+
+        await withCheckedContinuation { continuation in
+
+            Messaging.messaging().token {
+                token,
+                error in
+
+                if let error {
+                    print(
+                        "🔥 Unable to retrieve FCM token:",
+                        error.localizedDescription
+                    )
+
+                    continuation.resume(
+                        returning: nil
+                    )
+
+                    return
+                }
+
+                continuation.resume(
+                    returning: token
+                )
+            }
         }
     }
 
     // MARK: - Toggle
 
+    /// Retained for the future Lumori+ implementation.
+    ///
+    /// Free Lumori does not currently expose this action in Settings.
     func setEnabled(
         _ enabled: Bool
     ) async {
@@ -111,10 +192,11 @@ final class NotificationManager: ObservableObject {
                     false
                 )
 
-                await updateDeviceRegistration(
-                    notificationsEnabled:
-                        false
-                )
+                _ =
+                    await updateDeviceRegistration(
+                        notificationsEnabled:
+                            false
+                    )
 
                 return
             }
@@ -128,10 +210,11 @@ final class NotificationManager: ObservableObject {
             UIApplication.shared
                 .registerForRemoteNotifications()
 
-            await updateDeviceRegistration(
-                notificationsEnabled:
-                    true
-            )
+            _ =
+                await updateDeviceRegistration(
+                    notificationsEnabled:
+                        true
+                )
 
         } catch {
 
@@ -156,10 +239,11 @@ final class NotificationManager: ObservableObject {
             false
         )
 
-        await updateDeviceRegistration(
-            notificationsEnabled:
-                false
-        )
+        _ =
+            await updateDeviceRegistration(
+                notificationsEnabled:
+                    false
+            )
     }
 
     // MARK: - Authorization
@@ -182,10 +266,11 @@ final class NotificationManager: ObservableObject {
                 false
             )
 
-            await updateDeviceRegistration(
-                notificationsEnabled:
-                    false
-            )
+            _ =
+                await updateDeviceRegistration(
+                    notificationsEnabled:
+                        false
+                )
         }
     }
 
@@ -193,8 +278,8 @@ final class NotificationManager: ObservableObject {
 
     /// Receives the latest Firebase Messaging token.
     ///
-    /// The token may arrive before or after the user enables notifications,
-    /// so Lumori stores it in memory and updates Firestore whenever possible.
+    /// During the Free release, every token refresh reinforces
+    /// notificationsEnabled = false in Firestore.
     func handleFCMToken(
         _ token: String
     ) async {
@@ -202,28 +287,29 @@ final class NotificationManager: ObservableObject {
         latestFCMToken =
             token
 
-        await updateDeviceRegistration(
-            notificationsEnabled:
-                isEnabled
-        )
+        await enforceFreeReleaseNotificationPolicy()
     }
 
     // MARK: - Device Registration
 
+    /// Updates this device's notification registration.
+    ///
+    /// Returns true only when Firestore was successfully updated.
+    @discardableResult
     private func updateDeviceRegistration(
         notificationsEnabled: Bool
-    ) async {
+    ) async -> Bool {
 
         guard let user =
                 Auth.auth().currentUser
         else {
-            return
+            return false
         }
 
         guard let token =
                 latestFCMToken
         else {
-            return
+            return false
         }
 
         let deviceID =
@@ -266,12 +352,16 @@ final class NotificationManager: ObservableObject {
                 "📡 Notification device registration updated"
             )
 
+            return true
+
         } catch {
 
             print(
                 "🔥 Unable to update notification device registration:",
                 error.localizedDescription
             )
+
+            return false
         }
     }
 

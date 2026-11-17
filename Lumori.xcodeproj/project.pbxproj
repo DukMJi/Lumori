@@ -13,6 +13,8 @@
 		65281CB2304C9077005EF986 /* NotificationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65281CB1304C9077005EF986 /* NotificationManager.swift */; };
 		65281CB4304C9B81005EF986 /* FirebaseMessaging in Frameworks */ = {isa = PBXBuildFile; productRef = 65281CB3304C9B81005EF986 /* FirebaseMessaging */; };
 		65281CB8304CA0F4005EF986 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65281CB7304CA0F4005EF986 /* AppDelegate.swift */; };
+		652D564F30A130A900954AE3 /* LumoriPlusService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 652D564E30A130A900954AE3 /* LumoriPlusService.swift */; };
+		652D565130A130C700954AE3 /* LumoriPlusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 652D565030A130C700954AE3 /* LumoriPlusView.swift */; };
 		65987DAA30392A8C00B9E22A /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = 65987DA830392A8C00B9E22A /* GoogleService-Info.plist */; };
 		65987DAB30392A8C00B9E22A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 65987DA730392A8C00B9E22A /* Assets.xcassets */; };
 		65987DAC30392A8C00B9E22A /* ConnectedContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65987D9E30392A8C00B9E22A /* ConnectedContentView.swift */; };
@@ -54,6 +56,8 @@
 		65281CB5304C9BD8005EF986 /* Lumori.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Lumori.entitlements; sourceTree = "<group>"; };
 		65281CB6304C9BE4005EF986 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		65281CB7304CA0F4005EF986 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		652D564E30A130A900954AE3 /* LumoriPlusService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LumoriPlusService.swift; sourceTree = "<group>"; };
+		652D565030A130C700954AE3 /* LumoriPlusView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LumoriPlusView.swift; sourceTree = "<group>"; };
 		657176382FF753E0005E0BA1 /* Lumori.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Lumori.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		65987D8430392A8C00B9E22A /* LumoriApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LumoriApp.swift; sourceTree = "<group>"; };
 		65987D8630392A8C00B9E22A /* Color+Hex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Color+Hex.swift"; sourceTree = "<group>"; };
@@ -162,6 +166,7 @@
 				65987DCA30392E2F00B9E22A /* AudioManager.swift */,
 				65281CAF304C8B5E005EF986 /* BeaconSeenService.swift */,
 				65281CB1304C9077005EF986 /* NotificationManager.swift */,
+				652D564E30A130A900954AE3 /* LumoriPlusService.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -200,6 +205,7 @@
 				65987DA430392A8C00B9E22A /* SettingsView.swift */,
 				65987DA530392A8C00B9E22A /* UnpairedContentView.swift */,
 				65987DCC303934FB00B9E22A /* OnboardingView.swift */,
+				652D565030A130C700954AE3 /* LumoriPlusView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -310,6 +316,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				65281CB8304CA0F4005EF986 /* AppDelegate.swift in Sources */,
+				652D564F30A130A900954AE3 /* LumoriPlusService.swift in Sources */,
 				65987DAC30392A8C00B9E22A /* ConnectedContentView.swift in Sources */,
 				65987DAD30392A8C00B9E22A /* ExistingAccountSignInView.swift in Sources */,
 				65987DAE30392A8C00B9E22A /* LumoriUser.swift in Sources */,
@@ -341,6 +348,7 @@
 				65987DC430392A8C00B9E22A /* PairingView.swift in Sources */,
 				65987DC530392A8C00B9E22A /* LanternHistoryView.swift in Sources */,
 				65987DC630392A8C00B9E22A /* BeaconView.swift in Sources */,
+				652D565130A130C700954AE3 /* LumoriPlusView.swift in Sources */,
 				65987DC730392A8C00B9E22A /* PartnerBeaconStore.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -492,7 +500,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.22;
 				PRODUCT_BUNDLE_IDENTIFIER = com.duk.Lumori;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -529,7 +537,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.22;
 				PRODUCT_BUNDLE_IDENTIFIER = com.duk.Lumori;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";

@@ -14,6 +14,9 @@ struct MyBeaconView: View {
     @EnvironmentObject
     private var beaconStore: BeaconStore
     
+    @EnvironmentObject
+    private var lumoriPlusService: LumoriPlusService
+    
     // MARK: - Seen State
 
     @StateObject
@@ -165,6 +168,15 @@ struct MyBeaconView: View {
                         .currentMyBeacon?
                         .id
             ) {
+                guard lumoriPlusService.hasAccess(
+                    to: .seenIndicator
+                ) else {
+                    beaconSeenService
+                        .stopListening()
+
+                    return
+                }
+
                 await beaconSeenService
                     .startListening(
                         to:
@@ -205,7 +217,10 @@ struct MyBeaconView: View {
                         previewFeeling != nil
                 )
 
-                if hasCurrentBeacon &&
+                if lumoriPlusService.hasAccess(
+                    to: .seenIndicator
+                ) &&
+                    hasCurrentBeacon &&
                     !isEditingBeacon &&
                     beaconSeenService
                         .hasPartnerSeenCurrentBeacon {
@@ -759,7 +774,7 @@ private struct BeaconSeenIndicator:
             height: 28
         )
         .accessibilityLabel(
-            "Your partner viewed this beacon"
+            "Your beacon was viewed"
         )
     }
 }
@@ -1056,5 +1071,8 @@ private struct FlowLayout: Layout {
     MyBeaconView()
         .environmentObject(
             BeaconStore()
+        )
+        .environmentObject(
+            LumoriPlusService.shared
         )
 }

@@ -4,8 +4,8 @@ import SwiftUI
 
 /// Provides Lumori's three primary destinations.
 ///
-/// Beacon shows the partner's current emotional update.
-/// Sea contains both users' previous beacons.
+/// Beacon shows the connected person's current emotional update.
+/// Sea is reserved for Lumori+.
 /// Share lets the current user create or update today's beacon.
 struct ConnectedContentView: View {
 
@@ -16,6 +16,9 @@ struct ConnectedContentView: View {
 
     @EnvironmentObject
     private var partnerBeaconStore: PartnerBeaconStore
+
+    @EnvironmentObject
+    private var lumoriPlusService: LumoriPlusService
 
     // MARK: - Body
 
@@ -37,18 +40,13 @@ struct ConnectedContentView: View {
 
             // MARK: Sea
 
-            LanternHistoryView(
-                myEntries:
-                    beaconStore.historicalEntries,
-                partnerEntries:
-                    partnerBeaconStore.historicalEntries
-            )
-            .tabItem {
-                Label(
-                    "Sea",
-                    systemImage: "water.waves"
-                )
-            }
+            seaDestination
+                .tabItem {
+                    Label(
+                        "Sea",
+                        systemImage: "water.waves"
+                    )
+                }
 
             // MARK: Share
 
@@ -63,6 +61,26 @@ struct ConnectedContentView: View {
         .tint(.white)
         .preferredColorScheme(.dark)
     }
+
+    // MARK: - Sea Destination
+
+    @ViewBuilder
+    private var seaDestination: some View {
+        if lumoriPlusService.hasAccess(
+            to: .seaHistory
+        ) {
+            LanternHistoryView(
+                myEntries:
+                    beaconStore.historicalEntries,
+                partnerEntries:
+                    partnerBeaconStore.historicalEntries
+            )
+        } else {
+            NavigationStack {
+                LumoriPlusView()
+            }
+        }
+    }
 }
 
 // MARK: - Preview
@@ -74,5 +92,8 @@ struct ConnectedContentView: View {
         )
         .environmentObject(
             PartnerBeaconStore()
+        )
+        .environmentObject(
+            LumoriPlusService.shared
         )
 }

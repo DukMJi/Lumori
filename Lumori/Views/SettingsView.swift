@@ -23,9 +23,9 @@ struct SettingsView: View {
 
     @EnvironmentObject
     private var audioManager: AudioManager
-    
+
     @EnvironmentObject
-    private var notificationManager: NotificationManager
+    private var lumoriPlusService: LumoriPlusService
 
     // MARK: - State
 
@@ -55,8 +55,8 @@ struct SettingsView: View {
                 accountSection
 
                 soundSection
-                
-                notificationSection
+
+                plusSection
 
                 appearanceSection
 
@@ -72,11 +72,6 @@ struct SettingsView: View {
             .background(Color.black)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
-            
-            .task {
-                await notificationManager
-                    .refreshAuthorizationStatus()
-            }
 
             .toolbar {
                 ToolbarItem(
@@ -101,14 +96,14 @@ struct SettingsView: View {
             // MARK: Disconnect Confirmation
 
             .confirmationDialog(
-                "Disconnect from your partner?",
+                "Disconnect from this person?",
                 isPresented:
                     $isShowingDisconnectConfirmation,
                 titleVisibility: .visible
             ) {
 
                 Button(
-                    "Disconnect Partner",
+                    "Disconnect",
                     role: .destructive
                 ) {
                     Task {
@@ -152,7 +147,7 @@ struct SettingsView: View {
 
             } message: {
                 Text(
-                    "Signing out only removes this account from this device. It will not disconnect your partner or delete your Lumori account."
+                    "Signing out only removes this account from this device. It will not disconnect the other person or delete your Lumori account."
                 )
             }
 
@@ -193,7 +188,7 @@ struct SettingsView: View {
                 connectionStore.connection {
 
                 LabeledContent(
-                    "Partner",
+                    "Connected With",
                     value: connection.partnerName
                 )
 
@@ -219,7 +214,7 @@ struct SettingsView: View {
                         true
                 } label: {
                     Label(
-                        "Disconnect Partner",
+                        "Disconnect",
                         systemImage:
                             "person.crop.circle.badge.minus"
                     )
@@ -264,7 +259,7 @@ struct SettingsView: View {
         } footer: {
             if connectionStore.isConnected {
                 Text(
-                    "Disconnect Partner ends the shared Lumori connection for both people."
+                    "Disconnecting ends the shared Lumori connection for both people."
                 )
             }
         }
@@ -319,7 +314,7 @@ struct SettingsView: View {
                 Text("Account")
             } footer: {
                 Text(
-                    "Signing out affects only this device. It does not disconnect your partner or delete your account."
+                    "Signing out affects only this device. It does not disconnect the other person or delete your account."
                 )
             }
         }
@@ -352,63 +347,43 @@ struct SettingsView: View {
             )
         }
     }
-    
-    // MARK: - Notifications
 
-    private var notificationSection: some View {
+    // MARK: - Lumori Plus
+
+    private var plusSection: some View {
         Section {
 
-            Toggle(
-                "Beacon Notifications",
-                isOn: Binding(
-                    get: {
-                        notificationManager
-                            .isEnabled
-                    },
-                    set: { newValue in
+            NavigationLink {
+                LumoriPlusView()
+            } label: {
+                HStack(spacing: 12) {
 
-                        Task {
-                            await notificationManager
-                                .setEnabled(
-                                    newValue
-                                )
-                        }
+                    Image(systemName: "sparkles")
+                        .foregroundStyle(.white)
+
+                    VStack(
+                        alignment: .leading,
+                        spacing: 3
+                    ) {
+
+                        Text("Lumori+")
+                            .foregroundStyle(.primary)
+
+                        Text("In Development")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                )
-            )
 
-            if notificationManager
-                .authorizationStatus == .denied {
-
-                Button {
-                    notificationManager
-                        .openSystemSettings()
-                } label: {
-                    Label(
-                        "Open iPhone Settings",
-                        systemImage:
-                            "gear"
-                    )
+                    Spacer()
                 }
             }
 
         } header: {
-            Text("Notifications")
+            Text("Lumori+")
         } footer: {
-
-            if notificationManager
-                .authorizationStatus == .denied {
-
-                Text(
-                    "Notifications are disabled in iPhone Settings."
-                )
-
-            } else {
-
-                Text(
-                    "Get notified when your partner shares a beacon. Notifications are off by default."
-                )
-            }
+            Text(
+                "Sea & beacon history, seen indicators, notifications, themes, soundtracks, unlimited sharing, and more are planned for Lumori+."
+            )
         }
     }
 
@@ -599,6 +574,6 @@ struct SettingsView: View {
             AudioManager()
         )
         .environmentObject(
-            NotificationManager()
+            LumoriPlusService.shared
         )
 }

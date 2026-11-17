@@ -54,6 +54,10 @@ struct LumoriApp: App {
     private var notificationManager =
         NotificationManager.shared
 
+    @StateObject
+    private var lumoriPlusService =
+        LumoriPlusService.shared
+
     // MARK: - Scene
 
     var body: some Scene {
@@ -82,6 +86,9 @@ struct LumoriApp: App {
                 )
                 .environmentObject(
                     notificationManager
+                )
+                .environmentObject(
+                    lumoriPlusService
                 )
         }
     }
