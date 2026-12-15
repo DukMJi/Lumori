@@ -163,36 +163,8 @@ service cloud.firestore {
 
       // MARK: Profile Pairing
 
-      allow update: if signedIn()
-        && accountIsActive(userId)
-        && !resource.data.keys().hasAny([
-          'connectionID'
-        ])
-        && request.resource.data.keys().hasAny([
-          'connectionID'
-        ])
-        && request.resource.data
-          .diff(resource.data)
-          .affectedKeys()
-          .hasOnly([
-            'connectionID'
-          ])
-        && request.resource.data.connectionID is string
-        && getAfter(
-          /databases/$(database)/documents/connections/$(request.resource.data.connectionID)
-        ).data.status == 'connected'
-        && getAfter(
-          /databases/$(database)/documents/connections/$(request.resource.data.connectionID)
-        ).data.userB == request.auth.uid
-        && (
-          getAfter(
-            /databases/$(database)/documents/connections/$(request.resource.data.connectionID)
-          ).data.userA == userId
-          ||
-          getAfter(
-            /databases/$(database)/documents/connections/$(request.resource.data.connectionID)
-          ).data.userB == userId
-        );
+      // Pairing is performed exclusively by
+      // authenticated Cloud Functions.
 
       // MARK: Profile Disconnection
 
@@ -210,6 +182,9 @@ service cloud.firestore {
           .hasOnly([
             'connectionID'
           ])
+        && get(
+          /databases/$(database)/documents/connections/$(resource.data.connectionID)
+        ).data.status == 'connected'
         && getAfter(
           /databases/$(database)/documents/connections/$(resource.data.connectionID)
         ).data.status == 'disconnected'
@@ -236,6 +211,23 @@ service cloud.firestore {
 
       allow delete: if false;
 
+      // MARK: - Personal Beacon History
+
+      match /dailyBeacons/{dateKey} {
+
+        allow get, list: if signedIn()
+          && request.auth.uid == userId;
+
+        allow create, update, delete: if false;
+      }
+
+      // MARK: - Private Backend State
+
+      match /privateState/{documentId} {
+
+        allow read, write: if false;
+      }
+
       // MARK: - Notification Devices
 
       match /devices/{deviceId} {
@@ -252,19 +244,22 @@ service cloud.firestore {
       }
     }
 
+    // MARK: - Temporary Pairing Codes
+
+    match /pairingCodes/{code} {
+
+      allow read, write: if false;
+    }
+
     // MARK: - Connections
 
     match /connections/{connectionId} {
 
-      // Members may read their connection.
-      // Waiting invitations may be retrieved by code.
+      // Only connection members may read
+      // the permanent connection document.
 
       allow get: if signedIn()
         && (
-          !exists(
-            /databases/$(database)/documents/connections/$(connectionId)
-          )
-          ||
           (
             resource.data.keys().hasAny(['userA'])
             && resource.data.userA == request.auth.uid
@@ -274,64 +269,13 @@ service cloud.firestore {
             resource.data.keys().hasAny(['userB'])
             && resource.data.userB == request.auth.uid
           )
-          ||
-          (
-            resource.data.status == 'waiting'
-            && accountIsActive(resource.data.userA)
-          )
         );
 
       allow list: if false;
 
-      // MARK: Create Invitation
+      // MARK: Server-Controlled Pairing
 
-      allow create: if signedIn()
-        && request.resource.data.keys().hasOnly([
-          'id',
-          'userA',
-          'userB',
-          'createdAt',
-          'connectedAt',
-          'status'
-        ])
-        && request.resource.data.id == connectionId
-        && request.resource.data.userA == request.auth.uid
-        && request.resource.data.status == 'waiting'
-        && request.resource.data.createdAt is timestamp
-        && !request.resource.data.keys().hasAny([
-          'userB',
-          'connectedAt'
-        ]);
-
-      // MARK: Join Invitation
-
-      allow update: if signedIn()
-        && accountIsActive(resource.data.userA)
-        && resource.data.status == 'waiting'
-        && resource.data.userA != request.auth.uid
-        && !resource.data.keys().hasAny([
-          'userB'
-        ])
-        && request.resource.data.status == 'connected'
-        && request.resource.data.userA == resource.data.userA
-        && request.resource.data.userB == request.auth.uid
-        && request.resource.data.id == resource.data.id
-        && request.resource.data.createdAt == resource.data.createdAt
-        && request.resource.data.connectedAt is timestamp
-        && request.resource.data
-          .diff(resource.data)
-          .affectedKeys()
-          .hasOnly([
-            'userB',
-            'connectedAt',
-            'status'
-          ])
-        && getAfter(
-          /databases/$(database)/documents/users/$(resource.data.userA)
-        ).data.connectionID == connectionId
-        && getAfter(
-          /databases/$(database)/documents/users/$(request.auth.uid)
-        ).data.connectionID == connectionId;
+      allow create: if false;
 
       // MARK: Disconnect
 
@@ -378,89 +322,20 @@ service cloud.firestore {
           connectionId
         );
 
-        allow create: if activeConnectionMember(
-            connectionId
-          )
-          && request.resource.data.keys().hasOnly([
-            'id',
-            'ownerID',
-            'feeling',
-            'reason',
-            'contributions',
-            'colorHex',
-            'date',
-            'dateKey',
-            'updatedAt'
-          ])
-          && request.resource.data.ownerID == request.auth.uid
-          && request.resource.data.id is string
-          && request.resource.data.feeling is string
-          && request.resource.data.colorHex is string
-          && request.resource.data.dateKey is string
-          && request.resource.data.contributions is list
-          && request.resource.data.date is timestamp
-          && request.resource.data.updatedAt is timestamp
-          && (
-            !request.resource.data.keys().hasAny([
-              'reason'
-            ])
-            || request.resource.data.reason is string
-          );
+        // MARK: Server-Controlled Sharing
 
-        // Existing update permissions are preserved until
-        // server-side daily sharing enforcement is implemented.
+        // All beacon writes must pass through
+        // shareLumoriBeacon.
 
-        allow update: if activeConnectionMember(
-            connectionId
-          )
-          && resource.data.ownerID == request.auth.uid
-          && request.resource.data.ownerID == request.auth.uid
-          && request.resource.data.id == resource.data.id
-          && request.resource.data.dateKey == resource.data.dateKey;
-
-        allow delete: if false;
+        allow create, update, delete: if false;
 
         // MARK: - Beacon Views
 
-        // Existing receipt permissions are preserved until
-        // the final Free-release restrictions are applied.
+        // Seen receipts are reserved for Lumori+.
+        // Existing receipts remain inaccessible to clients.
 
         match /views/{viewerId} {
-
-          allow read: if activeConnectionMember(
-            connectionId
-          );
-
-          allow create: if activeConnectionMember(
-              connectionId
-            )
-            && viewerId == request.auth.uid
-            && request.resource.data.keys().hasOnly([
-              'viewerID',
-              'viewedAt'
-            ])
-            && request.resource.data.viewerID == request.auth.uid
-            && request.resource.data.viewedAt is timestamp
-            && get(
-              /databases/$(database)/documents/connections/$(connectionId)/beacons/$(beaconId)
-            ).data.ownerID != request.auth.uid;
-
-          allow update: if activeConnectionMember(
-              connectionId
-            )
-            && viewerId == request.auth.uid
-            && resource.data.viewerID == request.auth.uid
-            && request.resource.data.viewerID == request.auth.uid
-            && request.resource.data.keys().hasOnly([
-              'viewerID',
-              'viewedAt'
-            ])
-            && request.resource.data.viewedAt is timestamp
-            && get(
-              /databases/$(database)/documents/connections/$(connectionId)/beacons/$(beaconId)
-            ).data.ownerID != request.auth.uid;
-
-          allow delete: if false;
+          allow read, write: if false;
         }
       }
     }

@@ -591,6 +591,39 @@ async function processDeletion(
       );
     }
 
+
+    // MARK: Remove Temporary Pairing Codes
+
+    const invitations = await db
+      .collection("pairingCodes")
+      .where("ownerID", "==", uid)
+      .get();
+
+    for (const invitation of invitations.docs) {
+
+      await guardedTransaction(
+        async transaction => {
+
+          const current =
+            await transaction.get(
+              invitation.ref
+            );
+
+          // A temporary code may have been reused.
+          // Never remove another user's invitation.
+
+          if (
+            current.exists &&
+            current.data().ownerID === uid
+          ) {
+            transaction.delete(
+              invitation.ref
+            );
+          }
+        }
+      );
+    }
+
     // MARK: Remove User Profile And Devices
 
     await verifyLease();

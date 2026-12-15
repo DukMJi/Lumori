@@ -31,3 +31,30 @@ exports.recoverLumoriAccountDeletions =
 // The original notification implementation is
 // preserved in beaconNotifications.plus.js.
 
+
+// MARK: - Free Beacon Sharing
+
+const {
+  shareLumoriBeacon,
+  getLumoriDailyBeacon,
+} = require("./sharing");
+
+exports.shareLumoriBeacon =
+  shareLumoriBeacon;
+
+exports.getLumoriDailyBeacon =
+  getLumoriDailyBeacon;
+
+// MARK: - Secure Pairing
+
+const {
+  createLumoriPairingCode,
+  joinLumoriPairingCode,
+} = require("./pairing");
+
+exports.createLumoriPairingCode =
+  createLumoriPairingCode;
+
+exports.joinLumoriPairingCode =
+  joinLumoriPairingCode;
+
