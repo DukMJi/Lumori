@@ -41,3 +41,11 @@ New Group/
 /ink.png
 /lighthouseScene.png
 /paper.png
+
+# Firebase local files
+firebase-debug*.log
+firestore-debug*.log
+*.backup.local
+
+# Private authentication keys
+*.p8
