@@ -14,6 +14,9 @@ struct UnpairedContentView: View {
     @State
     private var isShowingPairing = false
 
+    @State
+    private var isShowingSettings = false
+
     // MARK: - Body
 
     var body: some View {
@@ -58,6 +61,10 @@ struct UnpairedContentView: View {
             isPresented: $isShowingPairing
         ) {
             PairingView()
+        }
+        .sheet(isPresented: $isShowingSettings) {
+
+            SettingsView()
         }
     }
 
@@ -125,6 +132,22 @@ struct UnpairedContentView: View {
                 Color(hex: "#6874D8")
             )
             .padding(.top, 2)
+
+            Button {
+
+                isShowingSettings = true
+
+            } label: {
+
+                Label(
+                    "Settings",
+                    systemImage: "gearshape"
+                )
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.65))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 5)
         }
         .padding(16)
         .background {

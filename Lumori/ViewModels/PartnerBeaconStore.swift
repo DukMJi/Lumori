@@ -35,6 +35,8 @@ final class PartnerBeaconStore: ObservableObject {
     private let storageKey =
         "lumori.partnerBeaconEntries"
 
+    private var listenerGeneration = UUID()
+
     // MARK: - Firebase
 
     private let db =
@@ -78,7 +80,8 @@ final class PartnerBeaconStore: ObservableObject {
 
             self.entries = []
 
-            loadEntries()
+            // Partner information is restored
+            // only after Firebase validates membership.
         }
 
         scheduleMidnightRefresh()
@@ -174,11 +177,15 @@ final class PartnerBeaconStore: ObservableObject {
             return
         }
 
+        let generation = listenerGeneration
+
         isStartingListener = true
         syncErrorMessage = nil
 
         defer {
-            isStartingListener = false
+            if Auth.auth().currentUser?.uid == uid {
+                isStartingListener = false
+            }
         }
 
         do {
@@ -190,6 +197,13 @@ final class PartnerBeaconStore: ObservableObject {
                     .collection("users")
                     .document(uid)
                     .getDocument()
+
+            guard Auth.auth().currentUser?.uid == uid,
+                  listenerGeneration == generation,
+                  !Task.isCancelled
+            else {
+                return
+            }
 
             guard let userData =
                     userSnapshot.data()
@@ -220,6 +234,13 @@ final class PartnerBeaconStore: ObservableObject {
                         as:
                             LumoriConnection.self
                     )
+
+            guard Auth.auth().currentUser?.uid == uid,
+                  listenerGeneration == generation,
+                  !Task.isCancelled
+            else {
+                return
+            }
 
             guard connection.status ==
                     "connected"
@@ -301,6 +322,11 @@ final class PartnerBeaconStore: ObservableObject {
         listeningPartnerUID =
             partnerUID
 
+        let listenerUID =
+            Auth.auth().currentUser?.uid
+
+        let generation = listenerGeneration
+
         let query =
             db
                 .collection("connections")
@@ -326,6 +352,15 @@ final class PartnerBeaconStore: ObservableObject {
                 if let error {
 
                     Task { @MainActor in
+
+                        guard self.listenerGeneration == generation,
+                              Auth.auth().currentUser?.uid == listenerUID,
+                              self.listeningConnectionID == connectionID
+                        else {
+                            return
+                        }
+
+                        self.entries = []
 
                         self.syncErrorMessage =
                             error.localizedDescription
@@ -382,6 +417,14 @@ final class PartnerBeaconStore: ObservableObject {
 
                 Task { @MainActor in
 
+                    guard self.listenerGeneration == generation,
+                          Auth.auth().currentUser?.uid == listenerUID,
+                          self.listeningConnectionID == connectionID,
+                          self.listeningPartnerUID == partnerUID
+                    else {
+                        return
+                    }
+
                     self.entries =
                         convertedEntries
 
@@ -414,6 +457,12 @@ final class PartnerBeaconStore: ObservableObject {
     // MARK: - Stop Listening
 
     func stopListening() {
+
+        listenerGeneration = UUID()
+
+        entries = []
+
+        isStartingListener = false
 
         beaconListener?
             .remove()
@@ -588,66 +637,21 @@ final class PartnerBeaconStore: ObservableObject {
 
     private func saveEntries() {
 
-        do {
-
-            let data =
-                try JSONEncoder()
-                    .encode(
-                        entries
-                    )
-
-            UserDefaults.standard
-                .set(
-                    data,
-                    forKey:
-                        storageKey
-                )
-
-        } catch {
-
-            print(
-                "Unable to save partner beacon entries:",
-                error
-            )
-        }
+        // Partner history remains in memory.
+        // Never write it into a global device cache.
     }
 
-    private func loadEntries() {
+    func resetSession() {
 
-        guard let data =
-                UserDefaults.standard
-                    .data(
-                        forKey:
-                            storageKey
-                    )
-        else {
-            return
-        }
+        stopListening()
 
-        do {
+        syncErrorMessage = nil
 
-            entries =
-                try JSONDecoder()
-                    .decode(
-                        [BeaconEntry].self,
-                        from: data
-                    )
+        UserDefaults.standard.removeObject(
+            forKey: storageKey
+        )
 
-            sortEntries()
-
-        } catch {
-
-            print(
-                "Unable to load partner beacon entries:",
-                error
-            )
-
-            UserDefaults.standard
-                .removeObject(
-                    forKey:
-                        storageKey
-                )
-        }
+        refreshDailyState()
     }
 
     // MARK: - Helpers

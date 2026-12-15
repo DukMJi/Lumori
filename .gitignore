@@ -49,3 +49,8 @@ firestore-debug*.log
 
 # Private authentication keys
 *.p8
+
+# Local development files
+firebase-debug.log
+firestore-debug.log
+ui-debug.log

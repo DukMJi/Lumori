@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import FirebaseAuth
+import FirebaseFunctions
 
 // MARK: - Firebase Auth Service
 
@@ -32,14 +33,46 @@ final class FirebaseAuthService: ObservableObject {
 
     @Published var errorMessage: String?
 
+    // MARK: - Account Deletion State
+
+    @Published private(set)
+    var isDeletingAccount = false
+
+    @Published private(set)
+    var deletionErrorMessage: String?
+
+    private let acceptedDeletionKey =
+        "lumori.acceptedDeletionUID"
+
+
     // MARK: - Initialization
 
     init() {
         if let currentUser = Auth.auth().currentUser {
-            updateState(from: currentUser)
+
+            if UserDefaults.standard.string(
+                forKey: acceptedDeletionKey
+            ) == currentUser.uid {
+
+                Task {
+                    await finishAcceptedDeletion()
+                }
+
+            } else {
+
+                updateState(from: currentUser)
+            }
         } else {
             Task {
-                await signInAnonymously()
+
+                if hasAcceptedDeletion {
+
+                    await finishAcceptedDeletion()
+
+                } else {
+
+                    await signInAnonymously()
+                }
             }
         }
     }
@@ -256,7 +289,10 @@ final class FirebaseAuthService: ObservableObject {
     /// not disconnect their partner.
     func signOutToAnonymous() async -> Bool {
 
-        guard !isSigningOut else {
+        guard !isSigningOut,
+              !isDeletingAccount,
+              !hasAcceptedDeletion
+        else {
             return false
         }
 
@@ -312,6 +348,274 @@ final class FirebaseAuthService: ObservableObject {
 
             return false
         }
+    }
+
+    // MARK: - Delete Account
+
+    /// Requests permanent server-side deletion.
+    ///
+    /// Acceptance means the backend has durably
+    /// recorded the deletion request. It does not
+    /// mean that all processing has completed.
+
+    func requestAccountDeletion(
+        expectedUID: String,
+        password: String
+    ) async -> Bool {
+
+        guard !isDeletingAccount,
+              !isSigningOut,
+              !isSigningIn,
+              !isLinkingEmail
+        else {
+            return false
+        }
+
+        deletionErrorMessage = nil
+
+        guard let user = Auth.auth().currentUser,
+              user.uid == expectedUID
+        else {
+
+            deletionErrorMessage =
+                "Your account changed. Please try again."
+
+            return false
+        }
+
+        if UserDefaults.standard.string(
+            forKey: acceptedDeletionKey
+        ) == expectedUID {
+
+            return true
+        }
+
+        isDeletingAccount = true
+
+        defer {
+            isDeletingAccount = false
+        }
+
+        do {
+
+            // MARK: Recent Authentication
+
+            if !user.isAnonymous {
+
+                guard let email = user.email,
+                      !password.isEmpty
+                else {
+
+                    deletionErrorMessage =
+                        "Enter your current password."
+
+                    return false
+                }
+
+                let credential =
+                    EmailAuthProvider.credential(
+                        withEmail: email,
+                        password: password
+                    )
+
+                _ = try await user.reauthenticate(
+                    with: credential
+                )
+
+                _ = try await user.getIDToken(
+                    forcingRefresh: true
+                )
+            }
+
+            guard Auth.auth().currentUser?.uid
+                    == expectedUID
+            else {
+
+                deletionErrorMessage =
+                    "Your account changed. Please try again."
+
+                return false
+            }
+
+            // MARK: Server Deletion Request
+
+            let response =
+                try await Functions.functions(
+                    region: "us-central1"
+                )
+                .httpsCallable(
+                    "deleteLumoriAccount"
+                )
+                .call()
+
+            guard let data =
+                    response.data as? [String: Any],
+
+                  data["accepted"] as? Bool == true
+            else {
+
+                deletionErrorMessage =
+                    "Lumori could not confirm the deletion request."
+
+                return false
+            }
+
+            // Persist acceptance before signing out.
+            // This permits recovery after interruption.
+
+            UserDefaults.standard.set(
+                expectedUID,
+                forKey: acceptedDeletionKey
+            )
+
+            return true
+
+        } catch {
+
+            let nsError = error as NSError
+
+            if nsError.domain == FunctionsErrorDomain {
+
+                switch FunctionsErrorCode(
+                    rawValue: nsError.code
+                ) {
+
+                case .failedPrecondition:
+
+                    deletionErrorMessage =
+                        error.localizedDescription
+
+                case .unauthenticated:
+
+                    deletionErrorMessage =
+                        "Please authenticate again before deleting your account."
+
+                case .unavailable, .deadlineExceeded:
+
+                    deletionErrorMessage =
+                        "Lumori could not confirm your request. Please try again."
+
+                default:
+
+                    deletionErrorMessage =
+                        error.localizedDescription
+                }
+
+            } else {
+
+                deletionErrorMessage =
+                    authMessage(for: error)
+            }
+
+            return false
+        }
+    }
+
+    // MARK: - Accepted Deletion Recovery
+
+    @discardableResult
+    func finishAcceptedDeletion() async -> Bool {
+
+        guard let deletedUID =
+                UserDefaults.standard.string(
+                    forKey: acceptedDeletionKey
+                )
+        else {
+            return false
+        }
+
+        guard !isDeletingAccount else {
+            return false
+        }
+
+        isDeletingAccount = true
+
+        defer {
+            isDeletingAccount = false
+        }
+
+        // MARK: Remove Account-Specific Device Data
+
+        let keys = [
+            "lumori.myBeaconEntries.v2." + deletedUID,
+            "lumori.pendingBeacon.v2." + deletedUID,
+            "lumori.beaconTimeZone.v2." + deletedUID,
+            "lumori.myBeaconEntries",
+            "lumori.partnerBeaconEntries",
+            "lumori.partnerConnection"
+        ]
+
+        for key in keys {
+
+            UserDefaults.standard.removeObject(
+                forKey: key
+            )
+        }
+
+        // Never sign out an unrelated account.
+
+        if let activeUID =
+            Auth.auth().currentUser?.uid,
+
+           activeUID != deletedUID {
+
+            UserDefaults.standard.removeObject(
+                forKey: acceptedDeletionKey
+            )
+
+            refreshCurrentUser()
+
+            return true
+        }
+
+        do {
+
+            if Auth.auth().currentUser?.uid
+                == deletedUID {
+
+                try Auth.auth().signOut()
+            }
+
+            currentUserID = nil
+            isAuthenticated = false
+            isAnonymous = true
+            emailAddress = nil
+
+            // Establish a fresh anonymous identity.
+
+            let result =
+                try await Auth.auth()
+                    .signInAnonymously()
+
+            UserDefaults.standard.removeObject(
+                forKey: acceptedDeletionKey
+            )
+
+            updateState(from: result.user)
+
+            deletionErrorMessage = nil
+
+            NotificationCenter.default.post(
+                name: .firebaseUserReady,
+                object: nil
+            )
+
+            return true
+
+        } catch {
+
+            deletionErrorMessage =
+                "Your deletion request was accepted, but Lumori could not start a new session. Please try again."
+
+            return false
+        }
+    }
+
+    var hasAcceptedDeletion: Bool {
+
+        UserDefaults.standard.string(
+            forKey: acceptedDeletionKey
+        ) != nil
     }
 
     // MARK: - Refresh

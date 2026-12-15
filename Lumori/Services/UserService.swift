@@ -28,6 +28,29 @@ final class UserService: ObservableObject {
 
     private let db = Firestore.firestore()
 
+    // MARK: - Session Protection
+
+    private var sessionGeneration = UUID()
+
+    func resetSession() {
+
+        sessionGeneration = UUID()
+
+        userProfile = nil
+        errorMessage = nil
+        isUpdatingDisplayName = false
+    }
+
+    private func isCurrentSession(
+        uid: String,
+        generation: UUID
+    ) -> Bool {
+
+        Auth.auth().currentUser?.uid == uid
+            && sessionGeneration == generation
+            && !Task.isCancelled
+    }
+
     // MARK: - Create Or Load User
 
     func createOrLoadUser() async {
@@ -45,6 +68,8 @@ final class UserService: ObservableObject {
         let uid =
             firebaseUser.uid
 
+        let generation = sessionGeneration
+
         let reference =
             db
                 .collection("users")
@@ -55,6 +80,13 @@ final class UserService: ObservableObject {
             let snapshot =
                 try await reference
                     .getDocument()
+
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
+                return
+            }
 
             // MARK: Existing User
 
@@ -89,11 +121,8 @@ final class UserService: ObservableObject {
 
                 // Repair missing required fields without
                 // deleting existing Firebase profile data.
-                try reference
-                    .setData(
-                        from: repairedUser,
-                        merge: true
-                    )
+                // Existing server-managed profile
+                // fields must not be rewritten here.
 
                 userProfile =
                     repairedUser
@@ -120,10 +149,22 @@ final class UserService: ObservableObject {
                     displayName: nil
                 )
 
-            try reference
-                .setData(
-                    from: newUser
-                )
+            try await reference.setData(
+                [
+                    "id": uid,
+                    "createdAt": Timestamp(
+                        date: newUser.createdAt
+                    )
+                ],
+                merge: true
+            )
+
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
+                return
+            }
 
             userProfile =
                 newUser
@@ -138,6 +179,13 @@ final class UserService: ObservableObject {
             print(uid)
 
         } catch {
+
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
+                return
+            }
 
             errorMessage =
                 error.localizedDescription
@@ -185,6 +233,12 @@ final class UserService: ObservableObject {
             return false
         }
 
+        guard !isUpdatingDisplayName else {
+            return false
+        }
+
+        let generation = sessionGeneration
+
         isUpdatingDisplayName =
             true
 
@@ -192,8 +246,12 @@ final class UserService: ObservableObject {
             nil
 
         defer {
-            isUpdatingDisplayName =
-                false
+
+            if sessionGeneration == generation,
+               Auth.auth().currentUser?.uid == uid {
+
+                isUpdatingDisplayName = false
+            }
         }
 
         do {
@@ -212,9 +270,17 @@ final class UserService: ObservableObject {
                     merge: true
                 )
 
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
+                return false
+            }
+
             // Keep the local profile synchronized immediately.
             if let existingProfile =
-                userProfile {
+                userProfile,
+               existingProfile.id == uid {
 
                 userProfile =
                     LumoriUser(
@@ -235,6 +301,13 @@ final class UserService: ObservableObject {
                 await createOrLoadUser()
             }
 
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
+                return false
+            }
+
             print(
                 "👤 Lumori display name updated:"
             )
@@ -246,6 +319,13 @@ final class UserService: ObservableObject {
             return true
 
         } catch {
+
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
+                return false
+            }
 
             errorMessage =
                 error.localizedDescription

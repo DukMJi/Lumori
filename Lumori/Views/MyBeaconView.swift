@@ -106,6 +106,8 @@ struct MyBeaconView: View {
 
     private var canSave: Bool {
         !cleanedFeeling.isEmpty
+            && !beaconStore.isSaving
+            && !beaconStore.isLoading
     }
 
     private var hasCurrentBeacon: Bool {
@@ -146,6 +148,19 @@ struct MyBeaconView: View {
                             contributionsSection
 
                             saveButton
+
+                            if let message =
+                                beaconStore.syncErrorMessage {
+
+                                Text(message)
+                                    .font(.caption)
+                                    .foregroundStyle(
+                                        .white.opacity(0.65)
+                                    )
+                                    .multilineTextAlignment(
+                                        .center
+                                    )
+                            }
                         }
 
                         Spacer()
@@ -288,7 +303,7 @@ struct MyBeaconView: View {
             VStack(spacing: 7) {
 
                 Text(
-                    "Your beacon has been shared for today."
+                    "Your beacon has been saved for today."
                 )
                 .font(.subheadline)
                 .fontWeight(.medium)
@@ -610,9 +625,19 @@ struct MyBeaconView: View {
                         "light.beacon.max.fill"
                 )
 
-                Text("Share Beacon")
-                    .fontWeight(.semibold)
-                .fontWeight(.semibold)
+                if beaconStore.isSaving {
+
+                    ProgressView()
+                        .tint(.white)
+
+                    Text("Saving…")
+                        .fontWeight(.semibold)
+
+                } else {
+
+                    Text("Share Beacon")
+                        .fontWeight(.semibold)
+                }
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 16)
@@ -687,7 +712,7 @@ struct MyBeaconView: View {
                     )
             }
 
-            Text("Beacon shared")
+            Text("Beacon saved")
             .font(.subheadline)
             .fontWeight(.medium)
         }
@@ -769,53 +794,54 @@ struct MyBeaconView: View {
     // MARK: - Actions
 
     private func saveBeacon() {
+
         let savedColorHex =
             colorService.colorHex(
                 for: cleanedFeeling
             )
 
-        let wasUpdating =
-            beaconStore.currentMyBeacon != nil
-
-        beaconStore.saveBeacon(
-            feeling: feeling,
-            reason: reason,
-            contributions: [
-                contributionOne,
-                contributionTwo,
-                contributionThree
-            ],
-            colorHex: savedColorHex
-        )
-
-        feeling = ""
-        reason = ""
-        contributionOne = ""
-        contributionTwo = ""
-        contributionThree = ""
-
-        withAnimation(
-            .easeInOut(duration: 0.28)
-        ) {
-            isShowingConfirmation = true
-        }
-
         Task {
+
+            let saved =
+                await beaconStore.saveBeaconConfirmed(
+                    feeling: feeling,
+                    reason: reason,
+                    contributions: [
+                        contributionOne,
+                        contributionTwo,
+                        contributionThree
+                    ],
+                    colorHex: savedColorHex
+                )
+
+            guard saved else {
+                return
+            }
+
+            feeling = ""
+            reason = ""
+            contributionOne = ""
+            contributionTwo = ""
+            contributionThree = ""
+
+            withAnimation(
+                .easeInOut(duration: 0.28)
+            ) {
+
+                isShowingConfirmation = true
+            }
+
             try? await Task.sleep(
                 for: .seconds(1.35)
             )
 
-            await MainActor.run {
-                withAnimation(
-                    .easeInOut(duration: 0.28)
-                ) {
-                    isShowingConfirmation =
-                        false
-                }
+            withAnimation(
+                .easeInOut(duration: 0.28)
+            ) {
+
+                isShowingConfirmation = false
             }
         }
-
-        _ = wasUpdating
     }
 }
 

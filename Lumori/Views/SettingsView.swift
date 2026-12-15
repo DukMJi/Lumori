@@ -22,6 +22,12 @@ struct SettingsView: View {
     private var userService: UserService
 
     @EnvironmentObject
+    private var beaconStore: BeaconStore
+
+    @EnvironmentObject
+    private var pairingService: PairingService
+
+    @EnvironmentObject
     private var audioManager: AudioManager
 
     @EnvironmentObject
@@ -43,6 +49,26 @@ struct SettingsView: View {
 
     @State
     private var signOutErrorMessage: String?
+
+    // MARK: - Deletion State
+
+    @State
+    private var isShowingDeletionConfirmation = false
+
+    @State
+    private var isShowingDeletionPassword = false
+
+    @State
+    private var deletionPassword = ""
+
+    @State
+    private var deletionUID: String?
+
+    @State
+    private var deletionErrorMessage: String?
+
+    @State
+    private var isSubmittingDeletion = false
 
     // MARK: - Body
 
@@ -68,6 +94,10 @@ struct SettingsView: View {
                 debugSection
                 #endif
             }
+            .disabled(
+                isSubmittingDeletion ||
+                firebaseAuthService.isDeletingAccount
+            )
             .scrollContentBackground(.hidden)
             .background(Color.black)
             .navigationTitle("Settings")
@@ -80,6 +110,10 @@ struct SettingsView: View {
                     Button("Done") {
                         dismiss()
                     }
+                    .disabled(
+                        isSubmittingDeletion ||
+                        firebaseAuthService.isDeletingAccount
+                    )
                 }
             }
 
@@ -151,6 +185,134 @@ struct SettingsView: View {
                 )
             }
 
+            // MARK: Delete Account Confirmation
+
+            .confirmationDialog(
+                "Permanently delete your account?",
+                isPresented:
+                    $isShowingDeletionConfirmation,
+                titleVisibility: .visible
+            ) {
+
+                Button(
+                    "Delete Account",
+                    role: .destructive
+                ) {
+
+                    deletionUID =
+                        firebaseAuthService.currentUserID
+
+                    if firebaseAuthService.isAnonymous {
+
+                        Task {
+                            await submitAccountDeletion(
+                                password: ""
+                            )
+                        }
+
+                    } else {
+
+                        deletionPassword = ""
+
+                        isShowingDeletionPassword = true
+                    }
+                }
+
+                Button(
+                    "Cancel",
+                    role: .cancel
+                ) {
+
+                    deletionUID = nil
+                }
+
+            } message: {
+
+                Text(
+                    "Your account, personal beacons, and shared beacons will be permanently removed. Your partner will be disconnected. This cannot be undone."
+                )
+            }
+
+            // MARK: Recent Authentication
+
+            .alert(
+                "Confirm Your Password",
+                isPresented:
+                    $isShowingDeletionPassword
+            ) {
+
+                SecureField(
+                    "Password",
+                    text: $deletionPassword
+                )
+
+                Button(
+                    "Delete Account",
+                    role: .destructive
+                ) {
+
+                    let password = deletionPassword
+
+                    deletionPassword = ""
+
+                    Task {
+
+                        await submitAccountDeletion(
+                            password: password
+                        )
+                    }
+                }
+
+                Button(
+                    "Cancel",
+                    role: .cancel
+                ) {
+
+                    deletionPassword = ""
+                    deletionUID = nil
+                }
+
+            } message: {
+
+                Text(
+                    "Enter your current password to authorize permanent deletion."
+                )
+            }
+
+            // MARK: Deletion Error
+
+            .alert(
+                "Account Deletion",
+                isPresented: Binding(
+
+                    get: {
+
+                        deletionErrorMessage != nil
+                    },
+
+                    set: { presented in
+
+                        if !presented {
+
+                            deletionErrorMessage = nil
+                        }
+                    }
+                )
+            ) {
+
+                Button("OK") {
+
+                    deletionErrorMessage = nil
+                }
+
+            } message: {
+
+                Text(
+                    deletionErrorMessage ??
+                    "Lumori could not confirm your request."
+                )
+            }
+
             // MARK: Sign Out Error
 
             .alert(
@@ -177,6 +339,10 @@ struct SettingsView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .interactiveDismissDisabled(
+            isSubmittingDeletion ||
+            firebaseAuthService.isDeletingAccount
+        )
     }
 
     // MARK: - Connection
@@ -269,9 +435,17 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var accountSection: some View {
-        if !firebaseAuthService.isAnonymous {
 
-            Section {
+        Section {
+
+            if firebaseAuthService.isAnonymous {
+
+                LabeledContent(
+                    "Account",
+                    value: "Anonymous"
+                )
+
+            } else {
 
                 if let email =
                     firebaseAuthService.emailAddress {
@@ -282,22 +456,23 @@ struct SettingsView: View {
                     )
                 }
 
-                Button(
-                    role: .destructive
-                ) {
-                    isShowingSignOutConfirmation =
-                        true
-                } label: {
-                    if isSigningOut {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                                .tint(.white)
+                Button(role: .destructive) {
 
-                            Text(
-                                "Signing Out…"
-                            )
+                    isShowingSignOutConfirmation = true
+
+                } label: {
+
+                    if isSigningOut {
+
+                        HStack(spacing: 10) {
+
+                            ProgressView()
+
+                            Text("Signing Out…")
                         }
+
                     } else {
+
                         Label(
                             "Sign Out",
                             systemImage:
@@ -307,16 +482,68 @@ struct SettingsView: View {
                 }
                 .disabled(
                     isSigningOut ||
-                    firebaseAuthService.isSigningOut
-                )
-
-            } header: {
-                Text("Account")
-            } footer: {
-                Text(
-                    "Signing out affects only this device. It does not disconnect the other person or delete your account."
+                    firebaseAuthService.isSigningOut ||
+                    firebaseAuthService.hasAcceptedDeletion
                 )
             }
+
+            Button(role: .destructive) {
+
+                if firebaseAuthService.hasAcceptedDeletion {
+
+                    Task {
+
+                        await finishDeletionTransition()
+                    }
+
+                } else {
+
+                    isShowingDeletionConfirmation = true
+                }
+
+            } label: {
+
+                if isSubmittingDeletion ||
+                    firebaseAuthService.isDeletingAccount {
+
+                    HStack(spacing: 10) {
+
+                        ProgressView()
+
+                        Text("Requesting Deletion…")
+                    }
+
+                } else if firebaseAuthService.hasAcceptedDeletion {
+
+                    Label(
+                        "Finish Account Deletion",
+                        systemImage: "arrow.clockwise"
+                    )
+
+                } else {
+
+                    Label(
+                        "Delete Account",
+                        systemImage: "trash"
+                    )
+                }
+            }
+            .disabled(
+                isSigningOut ||
+                firebaseAuthService.isSigningOut ||
+                isSubmittingDeletion ||
+                firebaseAuthService.isDeletingAccount
+            )
+
+        } header: {
+
+            Text("Account")
+
+        } footer: {
+
+            Text(
+                "Deleting your account permanently removes your Lumori data. Signing out does not delete your account."
+            )
         }
     }
 
@@ -527,18 +754,89 @@ struct SettingsView: View {
             return
         }
 
-        await userService
-            .createOrLoadUser()
-
-        await connectionStore
-            .restoreConnectionFromFirebase()
-
-        partnerBeaconStore
-            .stopListening()
+        // AppRootView restores the new account.
 
         isSigningOut = false
 
         dismiss()
+    }
+
+    // MARK: - Account Deletion Actions
+
+    private func submitAccountDeletion(
+        password: String
+    ) async {
+
+        guard !isSubmittingDeletion,
+              let uid = deletionUID,
+              firebaseAuthService.currentUserID == uid
+        else {
+            return
+        }
+
+        isSubmittingDeletion = true
+
+        defer {
+
+            isSubmittingDeletion = false
+
+            deletionPassword = ""
+        }
+
+        let accepted =
+            await firebaseAuthService
+                .requestAccountDeletion(
+                    expectedUID: uid,
+                    password: password
+                )
+
+        guard accepted else {
+
+            deletionErrorMessage =
+                firebaseAuthService.deletionErrorMessage ??
+                "Lumori could not confirm your deletion request."
+
+            return
+        }
+
+        await finishDeletionTransition()
+    }
+
+    private func finishDeletionTransition() async {
+
+        guard firebaseAuthService.hasAcceptedDeletion
+        else {
+            return
+        }
+
+        // Clear in-memory state before starting
+        // another authenticated session.
+
+        beaconStore.resetSession(
+            removeLocalData: true
+        )
+
+        partnerBeaconStore.resetSession()
+
+        pairingService.resetSession()
+
+        connectionStore.resetSession()
+
+        userService.resetSession()
+
+        let success =
+            await firebaseAuthService
+                .finishAcceptedDeletion()
+
+        if success {
+
+            dismiss()
+
+        } else {
+
+            deletionErrorMessage =
+                firebaseAuthService.deletionErrorMessage
+        }
     }
 
     // MARK: - Version
@@ -558,6 +856,8 @@ struct SettingsView: View {
 
 #Preview {
     SettingsView()
+        .environmentObject(BeaconStore())
+        .environmentObject(PairingService())
         .environmentObject(
             ConnectionStore()
         )

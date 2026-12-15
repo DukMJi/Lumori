@@ -15,6 +15,8 @@
 		65281CB8304CA0F4005EF986 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65281CB7304CA0F4005EF986 /* AppDelegate.swift */; };
 		652D564F30A130A900954AE3 /* LumoriPlusService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 652D564E30A130A900954AE3 /* LumoriPlusService.swift */; };
 		652D565130A130C700954AE3 /* LumoriPlusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 652D565030A130C700954AE3 /* LumoriPlusView.swift */; };
+		6563F66930D113E50053FB6A /* FirebaseFunctions in Frameworks */ = {isa = PBXBuildFile; productRef = 6563F66830D113E50053FB6A /* FirebaseFunctions */; };
+		6563F66B30D12CCA0053FB6A /* FirebaseAppCheck in Frameworks */ = {isa = PBXBuildFile; productRef = 6563F66A30D12CCA0053FB6A /* FirebaseAppCheck */; };
 		65987DAA30392A8C00B9E22A /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = 65987DA830392A8C00B9E22A /* GoogleService-Info.plist */; };
 		65987DAB30392A8C00B9E22A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 65987DA730392A8C00B9E22A /* Assets.xcassets */; };
 		65987DAC30392A8C00B9E22A /* ConnectedContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65987D9E30392A8C00B9E22A /* ConnectedContentView.swift */; };
@@ -102,6 +104,8 @@
 				65281CB4304C9B81005EF986 /* FirebaseMessaging in Frameworks */,
 				65281CAC3043A077005EF986 /* FirebaseAuth in Frameworks */,
 				65281CAE3043A07F005EF986 /* FirebaseFirestore in Frameworks */,
+				6563F66B30D12CCA0053FB6A /* FirebaseAppCheck in Frameworks */,
+				6563F66930D113E50053FB6A /* FirebaseFunctions in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -255,6 +259,8 @@
 				65281CAB3043A077005EF986 /* FirebaseAuth */,
 				65281CAD3043A07F005EF986 /* FirebaseFirestore */,
 				65281CB3304C9B81005EF986 /* FirebaseMessaging */,
+				6563F66830D113E50053FB6A /* FirebaseFunctions */,
+				6563F66A30D12CCA0053FB6A /* FirebaseAppCheck */,
 			);
 			productName = Lumori;
 			productReference = 657176382FF753E0005E0BA1 /* Lumori.app */;
@@ -600,6 +606,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 65281CAA3043A054005EF986 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
 			productName = FirebaseMessaging;
+		};
+		6563F66830D113E50053FB6A /* FirebaseFunctions */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 65281CAA3043A054005EF986 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseFunctions;
+		};
+		6563F66A30D12CCA0053FB6A /* FirebaseAppCheck */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 65281CAA3043A054005EF986 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseAppCheck;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

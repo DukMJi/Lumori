@@ -1,162 +1,109 @@
+
 import Foundation
 import Combine
 import FirebaseAuth
 import FirebaseFirestore
+import FirebaseFunctions
 
 // MARK: - Beacon Store
 
-/// Manages the current user's beacon entries.
-///
-/// Free Lumori allows one user beacon per calendar day.
-///
-/// Once today's beacon has been shared, it cannot be edited or replaced.
-/// Lumori+ will eventually support additional beacon shares during the
-/// same calendar day.
-///
-/// Entries are stored locally first and synchronized to Firebase.
-///
-/// When the user is connected, BeaconStore also listens to the current
-/// user's own Firebase beacon history so the archive can be restored
-/// after signing in on another device or reinstalling Lumori.
 @MainActor
 final class BeaconStore: ObservableObject {
 
     // MARK: - Published Properties
 
-    /// User beacon entries ordered from newest to oldest.
     @Published private(set)
-    var entries: [BeaconEntry]
+    var entries: [BeaconEntry] = []
 
-    /// Causes date-dependent state to refresh when the day changes.
     @Published private(set)
     var dayReference = Date()
 
-    /// The most recent Firebase synchronization error, if one occurred.
     @Published private(set)
     var syncErrorMessage: String?
 
-    // MARK: - Local Storage
+    @Published private(set)
+    var isSaving = false
 
-    private let storageKey =
-        "lumori.myBeaconEntries"
+    @Published private(set)
+    var isLoading = false
+
+    @Published private(set)
+    var accountTimeZone =
+        TimeZone.autoupdatingCurrent.identifier
 
     // MARK: - Firebase
 
-    private let db =
-        Firestore.firestore()
+    private let db = Firestore.firestore()
+
+    private let functions =
+        Functions.functions(region: "us-central1")
 
     private var beaconListener:
         ListenerRegistration?
 
-    // MARK: - Private Properties
+    private var legacyListener:
+        ListenerRegistration?
+
+    // MARK: - Session State
+
+    private var sessionUID: String?
+
+    private var sessionGeneration = UUID()
+
+    private var personalEntries:
+        [BeaconEntry] = []
+
+    private var legacyEntries:
+        [BeaconEntry] = []
 
     private var midnightRefreshTask:
         Task<Void, Never>?
 
+    private var pendingEntry: BeaconEntry?
+
+    #if DEBUG
+
+    private var debugDayOffset = 0
+
+    #endif
+
     // MARK: - Initialization
 
     init() {
-
-        entries = []
-
-        loadEntries()
 
         scheduleMidnightRefresh()
     }
 
     deinit {
 
-        midnightRefreshTask?
-            .cancel()
-
-        beaconListener?
-            .remove()
+        beaconListener?.remove()
+        legacyListener?.remove()
+        midnightRefreshTask?.cancel()
     }
 
-    // MARK: - Computed Properties
+    // MARK: - Account Calendar
 
-    /// Returns the current user's beacon when it was shared today.
-    var currentMyBeacon: BeaconEntry? {
+    private var accountCalendar: Calendar {
 
-        entries.first { entry in
+        var calendar =
+            Calendar(identifier: .gregorian)
 
-            Calendar
-                .autoupdatingCurrent
-                .isDate(
-                    entry.date,
-                    inSameDayAs:
-                        effectiveDayReference
-                )
-        }
+        calendar.timeZone =
+            TimeZone(identifier: accountTimeZone)
+            ?? .autoupdatingCurrent
+
+        return calendar
     }
-
-    /// Returns all feelings previously entered by the user.
-    ///
-    /// Duplicate feelings are removed without changing their
-    /// newest-to-oldest order.
-    var previousFeelings: [String] {
-
-        var seenFeelings =
-            Set<String>()
-
-        return entries.compactMap { entry in
-
-            let normalizedFeeling =
-                entry.feeling
-                    .trimmingCharacters(
-                        in:
-                            .whitespacesAndNewlines
-                    )
-                    .lowercased()
-
-            guard
-                !normalizedFeeling.isEmpty
-            else {
-                return nil
-            }
-
-            guard
-                seenFeelings
-                    .insert(
-                        normalizedFeeling
-                    )
-                    .inserted
-            else {
-                return nil
-            }
-
-            return entry.feeling
-        }
-    }
-
-    /// Returns every entry that is not today's active beacon.
-    var historicalEntries: [BeaconEntry] {
-
-        entries.filter { entry in
-
-            !Calendar
-                .autoupdatingCurrent
-                .isDate(
-                    entry.date,
-                    inSameDayAs:
-                        effectiveDayReference
-                )
-        }
-    }
-
-    // MARK: - Date Reference
 
     private var effectiveDayReference: Date {
 
         #if DEBUG
 
-        return Calendar
-            .autoupdatingCurrent
-            .date(
-                byAdding: .day,
-                value: debugDayOffset,
-                to: dayReference
-            ) ?? dayReference
+        return accountCalendar.date(
+            byAdding: .day,
+            value: debugDayOffset,
+            to: dayReference
+        ) ?? dayReference
 
         #else
 
@@ -165,12 +112,131 @@ final class BeaconStore: ObservableObject {
         #endif
     }
 
-    // MARK: - Saving
+    // MARK: - Computed Properties
 
-    /// Saves the current user's beacon for today.
-    ///
-    /// Free Lumori allows exactly one beacon per calendar day.
-    /// Once today's beacon exists, additional save attempts are ignored.
+    var currentMyBeacon: BeaconEntry? {
+
+        entries.first {
+
+            accountCalendar.isDate(
+                $0.date,
+                inSameDayAs: effectiveDayReference
+            )
+        }
+    }
+
+    var historicalEntries: [BeaconEntry] {
+
+        entries.filter {
+
+            !accountCalendar.isDate(
+                $0.date,
+                inSameDayAs: effectiveDayReference
+            )
+        }
+    }
+
+    var previousFeelings: [String] {
+
+        var seen = Set<String>()
+
+        return entries.compactMap { entry in
+
+            let normalized =
+                entry.feeling
+                    .trimmingCharacters(
+                        in: .whitespacesAndNewlines
+                    )
+                    .lowercased()
+
+            guard !normalized.isEmpty,
+                  seen.insert(normalized).inserted
+            else {
+                return nil
+            }
+
+            return entry.feeling
+        }
+    }
+
+    // MARK: - Account Session
+
+    private func activateSession(
+        uid: String
+    ) {
+
+        guard sessionUID != uid else {
+            return
+        }
+
+        resetSession()
+
+        sessionUID = uid
+
+        loadEntries()
+    }
+
+    func resetSession(
+        removeLocalData: Bool = false
+    ) {
+
+        if removeLocalData,
+           let uid = sessionUID {
+
+            UserDefaults.standard.removeObject(
+                forKey: storageKey(for: uid)
+            )
+
+            UserDefaults.standard.removeObject(
+                forKey: pendingKey(for: uid)
+            )
+
+            UserDefaults.standard.removeObject(
+                forKey: timeZoneKey(for: uid)
+            )
+        }
+
+        sessionGeneration = UUID()
+
+        stopListening()
+
+        sessionUID = nil
+
+        entries = []
+        personalEntries = []
+        legacyEntries = []
+        pendingEntry = nil
+
+        isSaving = false
+        isLoading = false
+        syncErrorMessage = nil
+
+        accountTimeZone =
+            TimeZone.autoupdatingCurrent.identifier
+
+        #if DEBUG
+
+        debugDayOffset = 0
+
+        #endif
+
+        refreshDailyState()
+    }
+
+    private func isCurrentSession(
+        uid: String,
+        generation: UUID
+    ) -> Bool {
+
+        Auth.auth().currentUser?.uid == uid
+            && sessionUID == uid
+            && sessionGeneration == generation
+    }
+
+    // MARK: - Server-Controlled Saving
+
+    // Compatibility wrapper for existing callers.
+
     func saveBeacon(
         feeling: String,
         reason: String?,
@@ -178,622 +244,755 @@ final class BeaconStore: ObservableObject {
         colorHex: String
     ) {
 
+        Task {
+
+            _ = await saveBeaconConfirmed(
+                feeling: feeling,
+                reason: reason,
+                contributions: contributions,
+                colorHex: colorHex
+            )
+        }
+    }
+
+    @discardableResult
+    func saveBeaconConfirmed(
+        feeling: String,
+        reason: String?,
+        contributions: [String],
+        colorHex: String
+    ) async -> Bool {
+
+        guard let uid =
+                Auth.auth().currentUser?.uid
+        else {
+
+            syncErrorMessage =
+                "Please sign in before saving."
+
+            return false
+        }
+
+        activateSession(uid: uid)
+
+        guard !isSaving else {
+            return false
+        }
+
         let cleanedFeeling =
             feeling.trimmingCharacters(
                 in: .whitespacesAndNewlines
             )
 
         guard !cleanedFeeling.isEmpty else {
-            return
-        }
-
-        let now = Date()
-
-        // MARK: Free Daily Limit
-
-        let alreadySharedToday =
-            entries.contains { entry in
-
-                Calendar
-                    .autoupdatingCurrent
-                    .isDate(
-                        entry.date,
-                        inSameDayAs: now
-                    )
-            }
-
-        guard !alreadySharedToday else {
-
-            print(
-                "💡 Free daily beacon limit reached"
-            )
-
-            return
+            return false
         }
 
         let cleanedReason =
-            cleanedOptionalText(
-                reason
+            reason?.trimmingCharacters(
+                in: .whitespacesAndNewlines
             )
+
+        let finalReason =
+            cleanedReason?.isEmpty == false
+            ? cleanedReason
+            : nil
 
         let cleanedContributions =
-            contributions
-                .map {
-                    $0.trimmingCharacters(
-                        in: .whitespacesAndNewlines
+            Array(
+                contributions
+                    .map {
+
+                        $0.trimmingCharacters(
+                            in: .whitespacesAndNewlines
+                        )
+                    }
+                    .filter { !$0.isEmpty }
+                    .prefix(3)
+            )
+
+        let generation = sessionGeneration
+
+        isSaving = true
+        syncErrorMessage = nil
+
+        defer {
+
+            if isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) {
+
+                isSaving = false
+            }
+        }
+
+        // MARK: Restore Pending Network Retry
+
+        let entry: BeaconEntry
+
+        if let pending = pendingEntry,
+
+           accountCalendar.isDate(
+               pending.date,
+               inSameDayAs: Date()
+           ),
+
+           pending.feeling == cleanedFeeling,
+
+           pending.reason == finalReason,
+
+           pending.contributions ==
+               cleanedContributions,
+
+           pending.colorHex == colorHex {
+
+            entry = pending
+
+        } else {
+
+            entry = BeaconEntry(
+                feeling: cleanedFeeling,
+                reason: finalReason,
+                contributions: cleanedContributions,
+                colorHex: colorHex
+            )
+        }
+
+        pendingEntry = entry
+
+        persistPendingEntry()
+
+        var payload: [String: Any] = [
+            "id": entry.id.uuidString,
+            "feeling": entry.feeling,
+            "contributions": entry.contributions,
+            "colorHex": entry.colorHex,
+            "timeZone": accountTimeZone
+        ]
+
+        if let reason = entry.reason {
+
+            payload["reason"] = reason
+        }
+
+        do {
+
+            let response =
+                try await functions
+                    .httpsCallable(
+                        "shareLumoriBeacon"
                     )
+                    .call(payload)
+
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
+                return false
+            }
+
+            guard let data =
+                    response.data as? [String: Any],
+
+                  data["accepted"] as? Bool == true,
+
+                  let savedBeacon =
+                    data["beacon"] as? [String: Any],
+
+                  let confirmed =
+                    decodeBeacon(savedBeacon)
+            else {
+
+                throw BeaconStoreError.invalidResponse
+            }
+
+            // Only confirmed entries are published.
+
+            insertPersonalEntry(confirmed)
+
+            pendingEntry = nil
+
+            persistPendingEntry()
+
+            refreshDailyState()
+
+            return true
+
+        } catch {
+
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
+                return false
+            }
+
+            let nsError = error as NSError
+
+            if nsError.domain == FunctionsErrorDomain {
+
+                switch FunctionsErrorCode(
+                    rawValue: nsError.code
+                ) {
+
+                case .alreadyExists:
+
+                    pendingEntry = nil
+                    persistPendingEntry()
+
+                    await refreshConfirmedBeacon()
+
+                    syncErrorMessage =
+                        "You have already saved your beacon today."
+
+                case .invalidArgument:
+
+                    pendingEntry = nil
+                    persistPendingEntry()
+
+                    syncErrorMessage =
+                        error.localizedDescription
+
+                default:
+
+                    syncErrorMessage =
+                        error.localizedDescription
                 }
-                .filter {
-                    !$0.isEmpty
-                }
-                .prefix(3)
 
-        // MARK: Create Today's Beacon
+            } else {
 
-        let newEntry =
-            BeaconEntry(
-                feeling:
-                    cleanedFeeling,
-                reason:
-                    cleanedReason,
-                contributions:
-                    Array(
-                        cleanedContributions
-                    ),
-                colorHex:
-                    colorHex,
-                date:
-                    now
-            )
+                syncErrorMessage =
+                    error.localizedDescription
+            }
 
-        entries.append(
-            newEntry
-        )
-
-        // MARK: Local Persistence
-
-        sortEntries()
-
-        saveEntries()
-
-        refreshDailyState()
-
-        // MARK: Firebase Synchronization
-
-        Task {
-            await syncBeaconToFirestore(
-                newEntry
-            )
+            return false
         }
     }
 
-    // MARK: - Firebase History Listener
+    // MARK: - Restore Today's Confirmed Beacon
 
-    /// Begins listening to the signed-in user's own beacon documents
-    /// inside the active Lumori connection.
-    ///
-    /// This restores historical beacons from Firebase and keeps the
-    /// local archive synchronized across installations and devices.
-    func startListening() async {
+    func refreshConfirmedBeacon() async {
 
-        stopListening()
-
-        syncErrorMessage = nil
-
-        guard let firebaseUser =
-                Auth.auth().currentUser
+        guard let uid =
+                Auth.auth().currentUser?.uid
         else {
             return
         }
 
-        let uid =
-            firebaseUser.uid
+        activateSession(uid: uid)
+
+        let generation = sessionGeneration
 
         do {
 
-            // MARK: Find Current Connection
-
-            let userSnapshot =
-                try await db
-                    .collection(
-                        "users"
+            let response =
+                try await functions
+                    .httpsCallable(
+                        "getLumoriDailyBeacon"
                     )
-                    .document(
-                        uid
-                    )
-                    .getDocument()
+                    .call([
+                        "timeZone": accountTimeZone
+                    ])
 
-            guard let userData =
-                    userSnapshot.data()
-            else {
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
                 return
             }
 
-            guard let connectionID =
-                    userData[
-                        "connectionID"
-                    ] as? String,
-                  !connectionID.isEmpty
+            guard let data =
+                    response.data as? [String: Any]
             else {
 
+                throw BeaconStoreError.invalidResponse
+            }
+
+            if let zone =
+                    data["timeZone"] as? String,
+
+               TimeZone(identifier: zone) != nil {
+
+                accountTimeZone = zone
+
+                UserDefaults.standard.set(
+                    zone,
+                    forKey: timeZoneKey(for: uid)
+                )
+            }
+
+            if let beacon =
+                    data["beacon"] as? [String: Any],
+
+               let confirmed = decodeBeacon(beacon) {
+
+                insertPersonalEntry(confirmed)
+
+                if pendingEntry?.id == confirmed.id {
+
+                    pendingEntry = nil
+
+                    persistPendingEntry()
+                }
+            }
+
+            refreshDailyState()
+
+        } catch {
+
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
                 return
             }
 
-            let query =
-                db
-                    .collection(
-                        "connections"
-                    )
-                    .document(
-                        connectionID
-                    )
-                    .collection(
-                        "beacons"
-                    )
-                    .whereField(
-                        "ownerID",
-                        isEqualTo:
-                            uid
-                    )
+            syncErrorMessage =
+                error.localizedDescription
+        }
+    }
 
-            beaconListener =
-                query
-                    .addSnapshotListener {
-                        [weak self]
-                        snapshot,
-                        error in
+    // MARK: - Personal History Listener
 
-                        guard let self
+    func startListening() async {
+
+        guard let uid =
+                Auth.auth().currentUser?.uid
+        else {
+
+            resetSession()
+
+            return
+        }
+
+        activateSession(uid: uid)
+
+        stopListening()
+
+        let generation = sessionGeneration
+
+        isLoading = true
+
+        defer {
+
+            if isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) {
+
+                isLoading = false
+            }
+        }
+
+        let userRef =
+            db.collection("users").document(uid)
+
+        beaconListener =
+            userRef
+                .collection("dailyBeacons")
+                .addSnapshotListener {
+
+                    [weak self] snapshot, error in
+
+                    Task { @MainActor in
+
+                        guard let self,
+
+                              self.isCurrentSession(
+                                uid: uid,
+                                generation: generation
+                              )
                         else {
                             return
                         }
 
                         if let error {
 
-                            Task {
-                                @MainActor in
-
-                                self.syncErrorMessage =
-                                    error.localizedDescription
-
-                                print(
-                                    "🔥 Own beacon listener error:",
-                                    error.localizedDescription
-                                )
-                            }
+                            self.syncErrorMessage =
+                                error.localizedDescription
 
                             return
                         }
 
-                        guard let snapshot
-                        else {
+                        guard let snapshot else {
                             return
                         }
 
-                        let firebaseEntries =
-                            snapshot
-                                .documents
+                        self.personalEntries =
+                            snapshot.documents
                                 .compactMap {
-                                    document
-                                    -> BeaconEntry? in
 
-                                    do {
-
-                                        let firebaseEntry =
-                                            try document
-                                                .data(
-                                                    as:
-                                                        FirestoreBeaconEntry.self
-                                                )
-
-                                        return firebaseEntry
-                                            .asBeaconEntry()
-
-                                    } catch {
-
-                                        print(
-                                            "🔥 Unable to decode own Firebase beacon:",
-                                            error.localizedDescription
-                                        )
-
-                                        return nil
-                                    }
+                                    try? $0.data(
+                                        as: FirestoreBeaconEntry.self
+                                    ).asBeaconEntry()
                                 }
 
-                        Task {
-                            @MainActor in
-
-                            self
-                                .mergeFirebaseEntries(
-                                    firebaseEntries
-                                )
-                        }
+                        self.rebuildHistory()
                     }
+                }
 
-            print(
-                "🌊 Listening for own beacons:"
-            )
-
-            print(uid)
-
-        } catch {
-
-            syncErrorMessage =
-                error.localizedDescription
-
-            print(
-                "🔥 Unable to start own beacon listener:",
-                error.localizedDescription
-            )
-        }
-    }
-
-    /// Stops listening to the current user's Firebase beacon history.
-    func stopListening() {
-
-        beaconListener?
-            .remove()
-
-        beaconListener =
-            nil
-    }
-
-    // MARK: - Merge Firebase History
-
-    /// Merges Firebase history into locally stored history.
-    ///
-    /// Matching calendar days are replaced by the Firebase version.
-    /// This prevents duplicate daily beacons when restoring from another
-    /// device while preserving local-only entries that may have existed
-    /// before the user connected.
-    private func mergeFirebaseEntries(
-        _ firebaseEntries: [BeaconEntry]
-    ) {
-
-        var mergedEntries =
-            entries
-
-        let calendar =
-            Calendar.autoupdatingCurrent
-
-        for firebaseEntry
-            in firebaseEntries {
-
-            if let existingIndex =
-                mergedEntries
-                    .firstIndex(
-                        where: {
-
-                            calendar
-                                .isDate(
-                                    $0.date,
-                                    inSameDayAs:
-                                        firebaseEntry.date
-                                )
-                        }
-                    ) {
-
-                mergedEntries[
-                    existingIndex
-                ] =
-                    firebaseEntry
-
-            } else {
-
-                mergedEntries.append(
-                    firebaseEntry
-                )
-            }
-        }
-
-        entries =
-            mergedEntries
-
-        sortEntries()
-
-        saveEntries()
-
-        refreshDailyState()
-
-        print(
-            "🌊 Own beacons updated:"
-        )
-
-        print(
-            firebaseEntries.count
-        )
-    }
-
-    // MARK: - Firebase Synchronization
-
-    /// Synchronizes one local beacon to the currently paired
-    /// Lumori connection.
-    private func syncBeaconToFirestore(
-        _ entry: BeaconEntry
-    ) async {
-
-        syncErrorMessage = nil
-
-        guard let firebaseUser =
-                Auth.auth().currentUser
-        else {
-
-            let message =
-                "No Firebase user is available."
-
-            syncErrorMessage =
-                message
-
-            print(
-                "🔥 Beacon sync error:",
-                message
-            )
-
-            return
-        }
-
-        let uid =
-            firebaseUser.uid
+        // MARK: Existing TestFlight History
 
         do {
 
-            // MARK: Find User Connection
+            let snapshot =
+                try await userRef.getDocument()
 
-            let userReference =
-                db
-                    .collection(
-                        "users"
-                    )
-                    .document(
-                        uid
-                    )
-
-            let userSnapshot =
-                try await userReference
-                    .getDocument()
-
-            guard let userData =
-                    userSnapshot.data()
-            else {
-
-                throw BeaconSyncError
-                    .userProfileMissing
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
+                return
             }
 
-            guard let connectionID =
-                    userData[
-                        "connectionID"
-                    ] as? String,
-                  !connectionID.isEmpty
-            else {
+            if let connectionID =
+                    snapshot.data()?["connectionID"]
+                        as? String {
 
-                throw BeaconSyncError
-                    .notConnected
+                legacyListener =
+                    db.collection("connections")
+                        .document(connectionID)
+                        .collection("beacons")
+                        .whereField(
+                            "ownerID",
+                            isEqualTo: uid
+                        )
+                        .addSnapshotListener {
+
+                            [weak self] snapshot, error in
+
+                            Task { @MainActor in
+
+                                guard let self,
+
+                                      self.isCurrentSession(
+                                        uid: uid,
+                                        generation: generation
+                                      )
+                                else {
+                                    return
+                                }
+
+                                guard error == nil,
+                                      let snapshot
+                                else {
+                                    return
+                                }
+
+                                self.legacyEntries =
+                                    snapshot.documents
+                                        .compactMap {
+
+                                            try? $0.data(
+                                                as: FirestoreBeaconEntry.self
+                                            ).asBeaconEntry()
+                                        }
+
+                                self.rebuildHistory()
+                            }
+                        }
             }
-
-            // MARK: Create Daily Identifier
-
-            let dateKey =
-                makeDateKey(
-                    for: entry.date
-                )
-
-            let documentID =
-                "\(dateKey)_\(uid)"
-
-            // MARK: Build Firebase Beacon
-
-            let firebaseBeacon =
-                FirestoreBeaconEntry(
-                    id:
-                        entry.id.uuidString,
-                    ownerID:
-                        uid,
-                    feeling:
-                        entry.feeling,
-                    reason:
-                        entry.reason,
-                    contributions:
-                        entry.contributions,
-                    colorHex:
-                        entry.colorHex,
-                    date:
-                        entry.date,
-                    dateKey:
-                        dateKey,
-                    updatedAt:
-                        Date()
-                )
-
-            // MARK: Write Beacon
-
-            let beaconReference =
-                db
-                    .collection(
-                        "connections"
-                    )
-                    .document(
-                        connectionID
-                    )
-                    .collection(
-                        "beacons"
-                    )
-                    .document(
-                        documentID
-                    )
-
-            try beaconReference
-                .setData(
-                    from:
-                        firebaseBeacon
-                )
-
-            print(
-                "💡 Beacon synced to Firebase:"
-            )
-
-            print(
-                documentID
-            )
 
         } catch {
 
-            syncErrorMessage =
-                error.localizedDescription
+            if isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) {
 
-            print(
-                "🔥 Beacon sync error:",
-                error.localizedDescription
+                syncErrorMessage =
+                    error.localizedDescription
+            }
+        }
+
+        await refreshConfirmedBeacon()
+    }
+
+    func stopListening() {
+
+        beaconListener?.remove()
+        beaconListener = nil
+
+        legacyListener?.remove()
+        legacyListener = nil
+    }
+
+    // MARK: - Response Decoding
+
+    private func decodeBeacon(
+        _ data: [String: Any]
+    ) -> BeaconEntry? {
+
+        guard let rawID = data["id"] as? String,
+
+              let id = UUID(uuidString: rawID),
+
+              let feeling = data["feeling"] as? String,
+
+              let colorHex = data["colorHex"] as? String,
+
+              let dateMs = data["dateMs"] as? NSNumber
+        else {
+            return nil
+        }
+
+        return BeaconEntry(
+            id: id,
+            feeling: feeling,
+            reason: data["reason"] as? String,
+            contributions:
+                data["contributions"] as? [String] ?? [],
+            colorHex: colorHex,
+            date: Date(
+                timeIntervalSince1970:
+                    dateMs.doubleValue / 1000
+            )
+        )
+    }
+
+    // MARK: - History Management
+
+    private func insertPersonalEntry(
+        _ entry: BeaconEntry
+    ) {
+
+        personalEntries.removeAll {
+
+            $0.id == entry.id
+        }
+
+        personalEntries.append(entry)
+
+        rebuildHistory()
+    }
+
+    private func rebuildHistory() {
+
+        var merged: [UUID: BeaconEntry] = [:]
+
+        for entry in legacyEntries {
+
+            merged[entry.id] = entry
+        }
+
+        for entry in personalEntries {
+
+            merged[entry.id] = entry
+        }
+
+        entries = merged.values.sorted {
+
+            $0.date > $1.date
+        }
+
+        saveEntries()
+
+        dayReference = Date()
+    }
+
+    // MARK: - Account-Specific Storage
+
+    private func storageKey(
+        for uid: String
+    ) -> String {
+
+        "lumori.myBeaconEntries.v2.\(uid)"
+    }
+
+    private func pendingKey(
+        for uid: String
+    ) -> String {
+
+        "lumori.pendingBeacon.v2.\(uid)"
+    }
+
+    private func timeZoneKey(
+        for uid: String
+    ) -> String {
+
+        "lumori.beaconTimeZone.v2.\(uid)"
+    }
+
+    private func saveEntries() {
+
+        guard let uid = sessionUID,
+
+              Auth.auth().currentUser?.uid == uid,
+
+              let data =
+                try? JSONEncoder().encode(entries)
+        else {
+            return
+        }
+
+        UserDefaults.standard.set(
+            data,
+            forKey: storageKey(for: uid)
+        )
+    }
+
+    private func loadEntries() {
+
+        guard let uid = sessionUID else {
+            return
+        }
+
+        if let zone =
+            UserDefaults.standard.string(
+                forKey: timeZoneKey(for: uid)
+            ),
+
+           TimeZone(identifier: zone) != nil {
+
+            accountTimeZone = zone
+        }
+
+        if let data =
+            UserDefaults.standard.data(
+                forKey: storageKey(for: uid)
+            ),
+
+           let saved =
+            try? JSONDecoder().decode(
+                [BeaconEntry].self,
+                from: data
+            ) {
+
+            entries = saved.sorted {
+
+                $0.date > $1.date
+            }
+        }
+
+        if let data =
+            UserDefaults.standard.data(
+                forKey: pendingKey(for: uid)
+            ) {
+
+            pendingEntry =
+                try? JSONDecoder().decode(
+                    BeaconEntry.self,
+                    from: data
+                )
+        }
+    }
+
+    private func persistPendingEntry() {
+
+        guard let uid = sessionUID,
+
+              Auth.auth().currentUser?.uid == uid
+        else {
+            return
+        }
+
+        let key = pendingKey(for: uid)
+
+        if let pendingEntry,
+
+           let data =
+            try? JSONEncoder().encode(pendingEntry) {
+
+            UserDefaults.standard.set(
+                data,
+                forKey: key
+            )
+
+        } else {
+
+            UserDefaults.standard.removeObject(
+                forKey: key
             )
         }
     }
 
     // MARK: - Daily Reset
 
-    /// Refreshes date-dependent user beacon state.
-    ///
-    /// This should be called whenever Lumori returns to the foreground.
     func refreshDailyState() {
 
-        dayReference =
-            Date()
+        dayReference = Date()
 
         scheduleMidnightRefresh()
     }
 
     private func scheduleMidnightRefresh() {
 
-        midnightRefreshTask?
-            .cancel()
+        midnightRefreshTask?.cancel()
 
-        let calendar =
-            Calendar.autoupdatingCurrent
+        let calendar = accountCalendar
 
-        let todayStart =
-            calendar.startOfDay(
-                for: Date()
+        let today =
+            calendar.startOfDay(for: Date())
+
+        guard let tomorrow =
+            calendar.date(
+                byAdding: .day,
+                value: 1,
+                to: today
             )
-
-        guard let nextMidnight =
-                calendar.date(
-                    byAdding: .day,
-                    value: 1,
-                    to: todayStart
-                )
         else {
             return
         }
 
-        let secondsUntilMidnight =
-            max(
-                nextMidnight
-                    .timeIntervalSinceNow,
-                1
-            )
-
-        midnightRefreshTask =
-            Task {
-                [weak self] in
-
-                do {
-
-                    try await Task.sleep(
-                        for:
-                            .seconds(
-                                secondsUntilMidnight
-                            )
-                    )
-
-                } catch {
-
-                    return
-                }
-
-                guard
-                    !Task.isCancelled
-                else {
-                    return
-                }
-
-                self?
-                    .refreshDailyState()
-            }
-    }
-
-    // MARK: - Date Key
-
-    /// Creates the calendar-day identifier used by Firestore.
-    ///
-    /// Example:
-    ///
-    /// `2026-08-15`
-    private func makeDateKey(
-        for date: Date
-    ) -> String {
-
-        let formatter =
-            DateFormatter()
-
-        formatter.calendar =
-            Calendar.autoupdatingCurrent
-
-        formatter.locale =
-            Locale(
-                identifier:
-                    "en_US_POSIX"
-            )
-
-        formatter.timeZone =
-            .autoupdatingCurrent
-
-        formatter.dateFormat =
-            "yyyy-MM-dd"
-
-        return formatter.string(
-            from: date
+        let seconds = max(
+            tomorrow.timeIntervalSinceNow,
+            1
         )
+
+        midnightRefreshTask = Task {
+
+            [weak self] in
+
+            do {
+
+                try await Task.sleep(
+                    for: .seconds(seconds)
+                )
+
+            } catch {
+
+                return
+            }
+
+            guard !Task.isCancelled else {
+                return
+            }
+
+            self?.refreshDailyState()
+
+            await self?.refreshConfirmedBeacon()
+        }
     }
-
-    // MARK: - Debug State
-
-    #if DEBUG
-
-    private var debugDayOffset = 0
-
-    #endif
 
     // MARK: - Debug Tools
 
     #if DEBUG
 
-    /// Removes all locally saved beacons created by the current user.
-    ///
-    /// This currently clears local data only.
     func clearAllEntries() {
 
+        entries = []
+        personalEntries = []
+        legacyEntries = []
         debugDayOffset = 0
 
-        entries = []
+        if let uid = sessionUID {
 
-        UserDefaults.standard
-            .removeObject(
-                forKey:
-                    storageKey
+            UserDefaults.standard.removeObject(
+                forKey: storageKey(for: uid)
             )
+        }
 
         refreshDailyState()
     }
 
-    /// Advances the effective date by one day for development testing.
     func simulateNewDay() {
 
         debugDayOffset += 1
 
-        objectWillChange
-            .send()
+        objectWillChange.send()
     }
 
-    /// Restores daily behavior to the real current date.
     func restoreCurrentDay() {
 
         debugDayOffset = 0
@@ -802,119 +1001,16 @@ final class BeaconStore: ObservableObject {
     }
 
     #endif
-
-    // MARK: - Local Persistence
-
-    private func saveEntries() {
-
-        do {
-
-            let data =
-                try JSONEncoder()
-                    .encode(
-                        entries
-                    )
-
-            UserDefaults.standard
-                .set(
-                    data,
-                    forKey:
-                        storageKey
-                )
-
-        } catch {
-
-            print(
-                "Unable to save user beacon entries:",
-                error
-            )
-        }
-    }
-
-    private func loadEntries() {
-
-        guard let data =
-                UserDefaults
-                    .standard
-                    .data(
-                        forKey:
-                            storageKey
-                    )
-        else {
-            return
-        }
-
-        do {
-
-            entries =
-                try JSONDecoder()
-                    .decode(
-                        [BeaconEntry].self,
-                        from: data
-                    )
-
-            sortEntries()
-
-        } catch {
-
-            print(
-                "Unable to load user beacon entries:",
-                error
-            )
-        }
-    }
-
-    // MARK: - Helpers
-
-    private func sortEntries() {
-
-        entries.sort {
-            $0.date > $1.date
-        }
-    }
-
-    private func cleanedOptionalText(
-        _ text: String?
-    ) -> String? {
-
-        guard let text
-        else {
-            return nil
-        }
-
-        let cleanedText =
-            text.trimmingCharacters(
-                in:
-                    .whitespacesAndNewlines
-            )
-
-        return cleanedText.isEmpty
-            ? nil
-            : cleanedText
-    }
 }
 
-// MARK: - Beacon Sync Error
+// MARK: - Beacon Store Errors
 
-private enum BeaconSyncError:
-    LocalizedError {
+private enum BeaconStoreError: LocalizedError {
 
-    case userProfileMissing
-    case notConnected
+    case invalidResponse
 
     var errorDescription: String? {
 
-        switch self {
-
-        case .userProfileMissing:
-
-            return
-                "Lumori couldn't find your Firebase profile."
-
-        case .notConnected:
-
-            return
-                "This Lumori account is not connected to a partner."
-        }
+        "Lumori received an unexpected beacon response."
     }
 }

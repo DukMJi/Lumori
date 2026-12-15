@@ -42,10 +42,42 @@ final class ConnectionStore: ObservableObject {
     private var listeningUserID:
         String?
 
+    // MARK: - Session Protection
+
+    private var sessionGeneration = UUID()
+
+    private var activeConnectionID: String?
+
+    func resetSession() {
+
+        sessionGeneration = UUID()
+
+        stopUserConnectionListener()
+
+        clearLocalConnection()
+
+        isRestoringConnection = false
+        isDisconnecting = false
+
+        restoreErrorMessage = nil
+        disconnectErrorMessage = nil
+    }
+
+    private func isCurrentSession(
+        uid: String,
+        generation: UUID
+    ) -> Bool {
+
+        Auth.auth().currentUser?.uid == uid
+            && sessionGeneration == generation
+            && !Task.isCancelled
+    }
+
     // MARK: - Initialization
 
     init() {
-        loadConnection()
+        // Restore only after authenticated
+        // Firebase membership validation.
     }
 
     deinit {
@@ -81,6 +113,8 @@ final class ConnectionStore: ObservableObject {
             return
         }
 
+        let generation = sessionGeneration
+
         isRestoringConnection =
             true
 
@@ -88,8 +122,12 @@ final class ConnectionStore: ObservableObject {
             nil
 
         defer {
-            isRestoringConnection =
-                false
+
+            if sessionGeneration == generation,
+               Auth.auth().currentUser?.uid == uid {
+
+                isRestoringConnection = false
+            }
         }
 
         do {
@@ -104,6 +142,13 @@ final class ConnectionStore: ObservableObject {
             let userSnapshot =
                 try await userReference
                     .getDocument()
+
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
+                return
+            }
 
             guard let userData =
                     userSnapshot.data()
@@ -146,6 +191,13 @@ final class ConnectionStore: ObservableObject {
                         as:
                             LumoriConnection.self
                     )
+
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
+                return
+            }
 
             guard firebaseConnection.status ==
                     "connected"
@@ -199,6 +251,40 @@ final class ConnectionStore: ObservableObject {
                         partnerUID
                 )
 
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
+                return
+            }
+
+            // MARK: Revalidate Current Connection
+
+            let latestProfile =
+                try await userReference.getDocument(
+                    source: .server
+                )
+
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
+                return
+            }
+
+            guard latestProfile.data()?["connectionID"]
+                    as? String == connectionID
+            else {
+
+                clearLocalConnection()
+
+                startUserConnectionListener(for: uid)
+
+                return
+            }
+
+            activeConnectionID = connectionID
+
             // MARK: Build Local Connection
 
             connection =
@@ -235,6 +321,15 @@ final class ConnectionStore: ObservableObject {
             )
 
         } catch {
+
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
+                return
+            }
+
+            clearLocalConnection()
 
             restoreErrorMessage =
                 error.localizedDescription
@@ -301,74 +396,82 @@ final class ConnectionStore: ObservableObject {
 
         if listeningUserID == uid,
            userConnectionListener != nil {
-
             return
         }
 
         stopUserConnectionListener()
 
-        listeningUserID =
-            uid
+        listeningUserID = uid
+
+        let generation = sessionGeneration
 
         let reference =
-            db
-                .collection("users")
-                .document(uid)
+            db.collection("users").document(uid)
 
         userConnectionListener =
             reference.addSnapshotListener {
-                [weak self]
-                snapshot,
-                error in
 
-                guard let self
-                else {
-                    return
-                }
-
-                if let error {
-
-                    print(
-                        "🔥 Connection listener error:",
-                        error.localizedDescription
-                    )
-
-                    return
-                }
-
-                guard let snapshot,
-                      snapshot.exists
-                else {
-                    return
-                }
-
-                let data =
-                    snapshot.data() ?? [:]
-
-                let firebaseConnectionID =
-                    data[
-                        "connectionID"
-                    ] as? String
+                [weak self] snapshot, error in
 
                 Task { @MainActor in
+
+                    guard let self,
+
+                          self.isCurrentSession(
+                            uid: uid,
+                            generation: generation
+                          ),
+
+                          self.listeningUserID == uid
+                    else {
+                        return
+                    }
+
+                    if let error {
+
+                        self.clearLocalConnection()
+
+                        self.restoreErrorMessage =
+                            error.localizedDescription
+
+                        return
+                    }
+
+                    guard let snapshot,
+                          snapshot.exists
+                    else {
+
+                        self.clearLocalConnection()
+
+                        return
+                    }
+
+                    // Do not restore a relationship
+                    // from an unverified cached profile.
+
+                    guard !snapshot.metadata.isFromCache
+                    else {
+                        return
+                    }
+
+                    let firebaseConnectionID =
+                        snapshot.data()?["connectionID"]
+                            as? String
 
                     guard let firebaseConnectionID,
                           !firebaseConnectionID.isEmpty
                     else {
 
-                        if self.connection != nil {
-
-                            print(
-                                "🔗 Firebase connection removed."
-                            )
-
-                            self.clearLocalConnection()
-                        }
+                        self.clearLocalConnection()
 
                         return
                     }
 
-                    if self.connection == nil {
+                    if self.connection == nil ||
+                       self.activeConnectionID !=
+                            firebaseConnectionID {
+
+                        self.clearLocalConnection()
 
                         await self
                             .restoreConnectionFromFirebase()
@@ -408,6 +511,8 @@ final class ConnectionStore: ObservableObject {
             return false
         }
 
+        let generation = sessionGeneration
+
         isDisconnecting =
             true
 
@@ -415,8 +520,12 @@ final class ConnectionStore: ObservableObject {
             nil
 
         defer {
-            isDisconnecting =
-                false
+
+            if sessionGeneration == generation,
+               Auth.auth().currentUser?.uid == uid {
+
+                isDisconnecting = false
+            }
         }
 
         do {
@@ -429,6 +538,13 @@ final class ConnectionStore: ObservableObject {
             let currentUserSnapshot =
                 try await currentUserReference
                     .getDocument()
+
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
+                return false
+            }
 
             guard let currentUserData =
                     currentUserSnapshot.data()
@@ -546,6 +662,13 @@ final class ConnectionStore: ObservableObject {
                 }
             }
 
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
+                return false
+            }
+
             clearLocalConnection()
 
             print(
@@ -559,6 +682,13 @@ final class ConnectionStore: ObservableObject {
             return true
 
         } catch {
+
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
+                return false
+            }
 
             disconnectErrorMessage =
                 error.localizedDescription
@@ -579,39 +709,24 @@ final class ConnectionStore: ObservableObject {
         pairingCode: String
     ) {
 
-        let cleanedPartnerName =
-            partnerName.trimmingCharacters(
-                in:
-                    .whitespacesAndNewlines
-            )
+        // Retain compatibility with existing callers,
+        // but never construct a fake local relationship.
 
-        let cleanedPairingCode =
-            pairingCode.trimmingCharacters(
-                in:
-                    .whitespacesAndNewlines
-            )
-
-        guard !cleanedPartnerName.isEmpty
-        else {
-            return
-        }
-
-        guard !cleanedPairingCode.isEmpty
-        else {
-            return
-        }
-
-        connection =
-            PartnerConnection(
-                partnerName:
-                    cleanedPartnerName,
-                partnerID:
-                    cleanedPairingCode
-            )
-
-        saveConnection()
+        let uid = Auth.auth().currentUser?.uid
+        let generation = sessionGeneration
 
         Task {
+
+            guard let uid,
+
+                  isCurrentSession(
+                    uid: uid,
+                    generation: generation
+                  )
+            else {
+                return
+            }
+
             await restoreConnectionFromFirebase()
         }
     }
@@ -626,33 +741,8 @@ final class ConnectionStore: ObservableObject {
 
     private func saveConnection() {
 
-        guard let connection
-        else {
-            return
-        }
-
-        do {
-
-            let data =
-                try JSONEncoder()
-                    .encode(
-                        connection
-                    )
-
-            UserDefaults.standard
-                .set(
-                    data,
-                    forKey:
-                        storageKey
-                )
-
-        } catch {
-
-            print(
-                "Unable to save partner connection:",
-                error
-            )
-        }
+        // Connection state is verified by Firebase
+        // instead of persisted globally.
     }
 
     private func loadConnection() {
@@ -694,6 +784,8 @@ final class ConnectionStore: ObservableObject {
     // MARK: - Local Cleanup
 
     private func clearLocalConnection() {
+
+        activeConnectionID = nil
 
         connection =
             nil

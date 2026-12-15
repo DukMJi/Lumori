@@ -1,7 +1,9 @@
+
 import Foundation
 import Combine
 import FirebaseAuth
 import FirebaseFirestore
+import FirebaseFunctions
 
 // MARK: - Pairing Service
 
@@ -16,24 +18,50 @@ final class PairingService: ObservableObject {
     @Published var isConnected = false
     @Published var errorMessage: String?
 
+    @Published private(set)
+    var expiresAt: Date?
+
+    @Published private(set)
+    var connectionID: String?
+
     // MARK: - Firebase
 
-    private let db = Firestore.firestore()
+    private let db =
+        Firestore.firestore()
+
+    private let functions =
+        Functions.functions(
+            region: "us-central1"
+        )
 
     // MARK: - Listener
 
     private var connectionListener:
         ListenerRegistration?
 
+    private var expirationTask:
+        Task<Void, Never>?
+
+    private var sessionGeneration = UUID()
+
     // MARK: - Cleanup
 
     deinit {
+
         connectionListener?.remove()
+
+        expirationTask?.cancel()
     }
 
     // MARK: - Create Pairing Code
 
     func createPairingCode() async {
+
+        guard !isCreatingCode,
+              !isJoiningCode
+        else {
+            return
+        }
 
         guard let uid =
                 Auth.auth().currentUser?.uid
@@ -45,54 +73,84 @@ final class PairingService: ObservableObject {
             return
         }
 
+        let generation = sessionGeneration
+
         isCreatingCode = true
         errorMessage = nil
 
         defer {
-            isCreatingCode = false
+
+            if sessionGeneration == generation {
+
+                isCreatingCode = false
+            }
         }
 
         do {
 
-            let code =
-                try await generateUniqueCode()
+            let response =
+                try await functions
+                    .httpsCallable(
+                        "createLumoriPairingCode"
+                    )
+                    .call()
 
-            let connection =
-                LumoriConnection(
-                    id: code,
-                    userA: uid,
-                    userB: nil,
-                    createdAt: Date(),
-                    connectedAt: nil,
-                    status: "waiting"
-                )
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
+                return
+            }
 
-            try db
-                .collection("connections")
-                .document(code)
-                .setData(from: connection)
+            guard let data =
+                    response.data as? [String: Any],
+
+                  let code =
+                    data["code"] as? String,
+
+                  let newConnectionID =
+                    data["connectionID"] as? String,
+
+                  let expiresAtMs =
+                    data["expiresAtMs"] as? NSNumber
+            else {
+
+                throw PairingError.invalidResponse
+            }
+
+            guard code.count == 6,
+                  !newConnectionID.isEmpty
+            else {
+
+                throw PairingError.invalidResponse
+            }
 
             pairingCode = code
+            connectionID = newConnectionID
+            isConnected = false
 
-            print(
-                "🔗 Pairing code created:"
+            expiresAt = Date(
+                timeIntervalSince1970:
+                    expiresAtMs.doubleValue / 1000
             )
-
-            print(code)
 
             listenForConnection(
-                code: code
+                code: newConnectionID
             )
+
+            scheduleExpiration()
 
         } catch {
 
-            errorMessage =
-                error.localizedDescription
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
+                return
+            }
 
-            print(
-                "🔥 Pairing creation error:",
-                error.localizedDescription
-            )
+            errorMessage =
+                pairingMessage(for: error)
         }
     }
 
@@ -101,6 +159,12 @@ final class PairingService: ObservableObject {
     func joinPairingCode(
         _ rawCode: String
     ) async {
+
+        guard !isCreatingCode,
+              !isJoiningCode
+        else {
+            return
+        }
 
         guard let uid =
                 Auth.auth().currentUser?.uid
@@ -113,9 +177,7 @@ final class PairingService: ObservableObject {
         }
 
         let code =
-            normalizedCode(
-                rawCode
-            )
+            normalizedCode(rawCode)
 
         guard code.count == 6
         else {
@@ -126,307 +188,261 @@ final class PairingService: ObservableObject {
             return
         }
 
+        let generation = sessionGeneration
+
         isJoiningCode = true
         errorMessage = nil
 
         defer {
-            isJoiningCode = false
+
+            if sessionGeneration == generation {
+
+                isJoiningCode = false
+            }
         }
-
-        let connectionReference =
-            db
-                .collection("connections")
-                .document(code)
-
-        let joiningUserReference =
-            db
-                .collection("users")
-                .document(uid)
 
         do {
 
-            try await db.runTransaction {
-                transaction,
-                errorPointer in
-
-                do {
-
-                    // MARK: Connection
-
-                    let connectionSnapshot =
-                        try transaction
-                            .getDocument(
-                                connectionReference
-                            )
-
-                    guard connectionSnapshot.exists
-                    else {
-
-                        throw PairingError
-                            .invalidCode
-                    }
-
-                    let connection =
-                        try connectionSnapshot
-                            .data(
-                                as:
-                                    LumoriConnection.self
-                            )
-
-                    guard connection.userA != uid
-                    else {
-
-                        throw PairingError
-                            .cannotJoinOwnCode
-                    }
-
-                    guard connection.userB == nil,
-                          connection.status ==
-                            "waiting"
-                    else {
-
-                        throw PairingError
-                            .codeAlreadyUsed
-                    }
-
-                    // MARK: Joining User
-
-                    // We may read our own profile, but we deliberately
-                    // do not read the creator's user document.
-                    //
-                    // Firestore Security Rules validate both users'
-                    // final connectionID values atomically.
-                    let joiningUserSnapshot =
-                        try transaction
-                            .getDocument(
-                                joiningUserReference
-                            )
-
-                    if let joiningData =
-                            joiningUserSnapshot.data(),
-                       joiningData[
-                            "connectionID"
-                       ] != nil {
-
-                        throw PairingError
-                            .userAlreadyConnected
-                    }
-
-                    let creatorUserReference =
-                        self.db
-                            .collection("users")
-                            .document(
-                                connection.userA
-                            )
-
-                    // MARK: Complete Connection
-
-                    transaction.updateData(
-                        [
-                            "userB":
-                                uid,
-                            "connectedAt":
-                                Date(),
-                            "status":
-                                "connected"
-                        ],
-                        forDocument:
-                            connectionReference
+            let response =
+                try await functions
+                    .httpsCallable(
+                        "joinLumoriPairingCode"
                     )
+                    .call([
+                        "code": code
+                    ])
 
-                    // MARK: Creator Profile
-
-                    transaction.setData(
-                        [
-                            "connectionID":
-                                code
-                        ],
-                        forDocument:
-                            creatorUserReference,
-                        merge: true
-                    )
-
-                    // MARK: Joining Profile
-
-                    transaction.setData(
-                        [
-                            "connectionID":
-                                code
-                        ],
-                        forDocument:
-                            joiningUserReference,
-                        merge: true
-                    )
-
-                    return nil
-
-                } catch {
-
-                    errorPointer?
-                        .pointee =
-                            error as NSError
-
-                    return nil
-                }
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
+                return
             }
 
+            guard let data =
+                    response.data as? [String: Any],
+
+                  data["success"] as? Bool == true,
+
+                  let newConnectionID =
+                    data["connectionID"] as? String,
+
+                  !newConnectionID.isEmpty
+            else {
+
+                throw PairingError.invalidResponse
+            }
+
+            stopListening()
+
             pairingCode = code
+            connectionID = newConnectionID
+            expiresAt = nil
             isConnected = true
-
-            print(
-                "❤️ Lumori connection completed:"
-            )
-
-            print(code)
 
         } catch {
 
-            let message =
-                pairingMessage(
-                    for: error
-                )
+            guard isCurrentSession(
+                uid: uid,
+                generation: generation
+            ) else {
+                return
+            }
 
             errorMessage =
-                message
-
-            print(
-                "🔥 Pairing join error:",
-                message
-            )
+                pairingMessage(for: error)
         }
     }
 
     // MARK: - Connection Listener
 
+    /// The temporary pairing code and permanent
+    /// Firestore connection ID are now separate.
+    ///
+    /// The existing method name is preserved
+    /// for compatibility with the pairing UI.
+
     func listenForConnection(
         code: String
     ) {
 
-        connectionListener?
-            .remove()
+        guard let uid =
+                Auth.auth().currentUser?.uid
+        else {
+            return
+        }
 
-        let reference =
-            db
-                .collection("connections")
-                .document(code)
+        connectionListener?.remove()
+
+        let generation = sessionGeneration
+
+        let targetConnectionID =
+            code == pairingCode
+            ? connectionID ?? code
+            : code
+
+        let reference = db
+            .collection("connections")
+            .document(targetConnectionID)
 
         connectionListener =
-            reference
-                .addSnapshotListener {
-                    [weak self]
-                    snapshot,
-                    error in
+            reference.addSnapshotListener {
 
-                    guard let self
+                [weak self] snapshot, error in
+
+                Task { @MainActor in
+
+                    guard let self,
+
+                          self.isCurrentSession(
+                            uid: uid,
+                            generation: generation
+                          ),
+
+                          self.connectionID ==
+                            targetConnectionID
                     else {
                         return
                     }
 
                     if let error {
 
-                        Task { @MainActor in
-
-                            self.errorMessage =
-                                error.localizedDescription
-                        }
+                        self.errorMessage =
+                            error.localizedDescription
 
                         return
                     }
 
                     guard let snapshot,
-                          snapshot.exists
+                          snapshot.exists,
+
+                          let data = snapshot.data()
                     else {
                         return
                     }
 
-                    do {
+                    guard
+                        data["userA"] as? String == uid ||
+                        data["userB"] as? String == uid
+                    else {
+                        return
+                    }
 
-                        let connection =
-                            try snapshot.data(
-                                as:
-                                    LumoriConnection.self
-                            )
+                    if data["status"] as? String
+                        == "connected",
 
-                        if connection.status ==
-                            "connected",
-                           connection.userB != nil {
+                       data["userB"] as? String != nil {
 
-                            Task { @MainActor in
+                        self.isConnected = true
+                        self.expiresAt = nil
 
-                                self.isConnected =
-                                    true
-
-                                print(
-                                    "❤️ Partner joined connection:"
-                                )
-
-                                print(code)
-
-                                self.connectionListener?
-                                    .remove()
-
-                                self.connectionListener =
-                                    nil
-                            }
-                        }
-
-                    } catch {
-
-                        Task { @MainActor in
-
-                            self.errorMessage =
-                                error.localizedDescription
-                        }
+                        self.stopListening()
                     }
                 }
+            }
+    }
+
+    // MARK: - Invitation Expiration
+
+    private func scheduleExpiration() {
+
+        expirationTask?.cancel()
+
+        guard let expiresAt
+        else {
+            return
+        }
+
+        let generation = sessionGeneration
+        let expectedConnectionID = connectionID
+
+        let seconds = max(
+            expiresAt.timeIntervalSinceNow,
+            0
+        )
+
+        expirationTask = Task {
+
+            [weak self] in
+
+            do {
+
+                try await Task.sleep(
+                    for: .seconds(seconds)
+                )
+
+            } catch {
+
+                return
+            }
+
+            guard let self,
+
+                  !Task.isCancelled,
+
+                  self.sessionGeneration ==
+                    generation,
+
+                  self.connectionID ==
+                    expectedConnectionID,
+
+                  !self.isConnected
+            else {
+                return
+            }
+
+            self.connectionListener?.remove()
+            self.connectionListener = nil
+
+            self.pairingCode = nil
+            self.connectionID = nil
+            self.expiresAt = nil
+
+            self.errorMessage =
+                "Your pairing code expired. Create a new one."
+        }
     }
 
     // MARK: - Stop Listening
 
     func stopListening() {
 
-        connectionListener?
-            .remove()
+        connectionListener?.remove()
+        connectionListener = nil
 
-        connectionListener =
-            nil
+        expirationTask?.cancel()
+        expirationTask = nil
     }
 
-    // MARK: - Unique Code
+    // MARK: - Session Cleanup
 
-    private func generateUniqueCode()
-        async throws -> String {
+    func resetSession() {
 
-        for _ in 0..<10 {
+        sessionGeneration = UUID()
 
-            let candidate =
-                String(
-                    Int.random(
-                        in:
-                            100000...999999
-                    )
-                )
+        stopListening()
 
-            let snapshot =
-                try await db
-                    .collection(
-                        "connections"
-                    )
-                    .document(
-                        candidate
-                    )
-                    .getDocument()
+        pairingCode = nil
+        connectionID = nil
+        expiresAt = nil
 
-            if !snapshot.exists {
-                return candidate
-            }
-        }
+        isCreatingCode = false
+        isJoiningCode = false
+        isConnected = false
 
-        throw PairingError
-            .couldNotGenerateCode
+        errorMessage = nil
     }
 
-    // MARK: - Normalization
+    private func isCurrentSession(
+        uid: String,
+        generation: UUID
+    ) -> Bool {
+
+        Auth.auth().currentUser?.uid == uid
+            && sessionGeneration == generation
+    }
+
+    // MARK: - Code Normalization
 
     private func normalizedCode(
         _ code: String
@@ -434,84 +450,82 @@ final class PairingService: ObservableObject {
 
         String(
             code
-                .filter(\.isNumber)
+                .filter {
+                    "0123456789".contains($0)
+                }
                 .prefix(6)
         )
     }
 
-    // MARK: - Error Message
+    // MARK: - Error Messages
 
     private func pairingMessage(
         for error: Error
     ) -> String {
 
-        guard let pairingError =
-                error as? PairingError
+        let nsError = error as NSError
+
+        guard nsError.domain ==
+                FunctionsErrorDomain
         else {
 
-            return error
-                .localizedDescription
+            return error.localizedDescription
         }
 
-        switch pairingError {
+        switch FunctionsErrorCode(
+            rawValue: nsError.code
+        ) {
 
-        case .invalidCode:
+        case .resourceExhausted:
 
-            return "That pairing code doesn't exist."
+            return """
+            Too many pairing attempts. Please try again later.
+            """
 
-        case .cannotJoinOwnCode:
+        case .notFound:
 
-            return "You can't join your own pairing code."
+            return """
+            This pairing code is invalid, expired, or already used.
+            """
 
-        case .codeAlreadyUsed:
+        case .unauthenticated:
 
-            return "That pairing code has already been used."
+            return """
+            Please sign in again before pairing.
+            """
 
-        case .userAlreadyConnected:
+        case .failedPrecondition:
 
-            return "This Lumori account is already connected."
+            return nsError.localizedDescription
 
-        case .couldNotGenerateCode:
+        case .unavailable, .deadlineExceeded:
 
-            return "Lumori couldn't create a pairing code. Please try again."
+            return """
+            Lumori couldn't reach the server. Please try again.
+            """
+
+        default:
+
+            return nsError.localizedDescription
         }
     }
 }
 
-// MARK: - Pairing Error
+// MARK: - Pairing Errors
 
-private enum PairingError:
-    LocalizedError {
+private enum PairingError: LocalizedError {
 
-    case invalidCode
-    case cannotJoinOwnCode
-    case codeAlreadyUsed
-    case userAlreadyConnected
-    case couldNotGenerateCode
+    case invalidResponse
 
     var errorDescription: String? {
 
         switch self {
 
-        case .invalidCode:
+        case .invalidResponse:
 
-            return "Invalid pairing code."
-
-        case .cannotJoinOwnCode:
-
-            return "Cannot join your own code."
-
-        case .codeAlreadyUsed:
-
-            return "Pairing code already used."
-
-        case .userAlreadyConnected:
-
-            return "User already connected."
-
-        case .couldNotGenerateCode:
-
-            return "Could not generate pairing code."
+            return """
+            Lumori received an unexpected pairing response.
+            """
         }
     }
 }
