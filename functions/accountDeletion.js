@@ -1,4 +1,6 @@
 
+const { randomUUID } = require("node:crypto");
+
 const {
   onCall,
   HttpsError,
@@ -9,8 +11,13 @@ const {
 } = require("firebase-functions/v2/firestore");
 
 const {
+  onSchedule,
+} = require("firebase-functions/v2/scheduler");
+
+const {
   getFirestore,
   FieldValue,
+  Timestamp,
 } = require("firebase-admin/firestore");
 
 const {
@@ -20,6 +27,12 @@ const {
 // MARK: - Configuration
 
 const RECENT_AUTH_SECONDS = 300;
+
+const LEASE_MS = 11 * 60 * 1000;
+const WORK_BUDGET_MS = 8 * 60 * 1000;
+const RETRY_DELAY_MS = 60 * 1000;
+
+const BATCH_SIZE = 50;
 
 // MARK: - Request Account Deletion
 
@@ -39,7 +52,6 @@ exports.deleteLumoriAccount = onCall(
     }
 
     const uid = request.auth.uid;
-
     const db = getFirestore();
     const auth = getAuth();
 
@@ -47,29 +59,27 @@ exports.deleteLumoriAccount = onCall(
       .collection("accountDeletions")
       .doc(uid);
 
-    // MARK: Existing Deletion Request
+    // MARK: Existing Request
 
-    const existingRequest =
-      await deletionRef.get();
+    const existing = await deletionRef.get();
 
-    if (existingRequest.exists) {
-
+    if (existing.exists) {
       return {
         accepted: true,
-        status: existingRequest.data().status,
+        status: existing.data().status,
       };
     }
 
     // MARK: Verify Authentication
 
-    try {
+    let user;
 
-      await auth.getUser(uid);
+    try {
+      user = await auth.getUser(uid);
 
     } catch (error) {
 
       if (error.code === "auth/user-not-found") {
-
         throw new HttpsError(
           "unauthenticated",
           "This account no longer exists."
@@ -82,20 +92,30 @@ exports.deleteLumoriAccount = onCall(
       );
     }
 
+    if (user.disabled) {
+      throw new HttpsError(
+        "unauthenticated",
+        "This account is disabled."
+      );
+    }
+
     const provider =
       request.auth.token.firebase?.sign_in_provider;
 
     const authTime =
       request.auth.token.auth_time ?? 0;
 
-    const now =
-      Math.floor(Date.now() / 1000);
+    const now = Math.floor(Date.now() / 1000);
 
     if (
       provider !== "anonymous" &&
-      now - authTime > RECENT_AUTH_SECONDS
+      (
+        !Number.isFinite(authTime) ||
+        authTime <= 0 ||
+        now - authTime > RECENT_AUTH_SECONDS ||
+        authTime > now + 60
+      )
     ) {
-
       throw new HttpsError(
         "failed-precondition",
         "Please verify your identity again."
@@ -104,30 +124,36 @@ exports.deleteLumoriAccount = onCall(
 
     // MARK: Create Deletion Request
 
-    await db.runTransaction(async (transaction) => {
+    const status = await db.runTransaction(
+      async (transaction) => {
 
-      const snapshot =
-        await transaction.get(deletionRef);
+        const snapshot =
+          await transaction.get(deletionRef);
 
-      if (snapshot.exists) {
-        return;
+        if (snapshot.exists) {
+          return snapshot.data().status;
+        }
+
+        transaction.create(deletionRef, {
+          status: "pending",
+          attempts: 0,
+          requestedAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+          nextAttemptAt: Timestamp.now(),
+        });
+
+        return "pending";
       }
-
-      transaction.create(deletionRef, {
-        status: "pending",
-        requestedAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-    });
+    );
 
     return {
       accepted: true,
-      status: "pending",
+      status,
     };
   }
 );
 
-// MARK: - Process Account Deletion
+// MARK: - Immediate Deletion Trigger
 
 exports.processLumoriAccountDeletion =
   onDocumentCreated(
@@ -140,296 +166,513 @@ exports.processLumoriAccountDeletion =
     },
     async (event) => {
 
-      const uid = event.params.uid;
+      await processDeletion(
+        event.params.uid
+      );
+    }
+  );
+
+// MARK: - Scheduled Recovery
+
+exports.recoverLumoriAccountDeletions =
+  onSchedule(
+    {
+      schedule: "every 15 minutes",
+      timeZone: "UTC",
+      timeoutSeconds: 540,
+      memory: "256MiB",
+      maxInstances: 1,
+    },
+    async () => {
 
       const db = getFirestore();
-      const auth = getAuth();
 
-      const deletionRef = db
+      const deadline =
+        Date.now() + WORK_BUDGET_MS;
+
+      const requests = await db
         .collection("accountDeletions")
-        .doc(uid);
+        .where(
+          "nextAttemptAt",
+          "<=",
+          Timestamp.now()
+        )
+        .limit(20)
+        .get();
 
-      const userRef = db
-        .collection("users")
-        .doc(uid);
+      for (const document of requests.docs) {
 
-      const snapshot =
-        await deletionRef.get();
-
-      if (
-        !snapshot.exists ||
-        snapshot.data().status === "completed"
-      ) {
-        return;
-      }
-
-      try {
-
-        // MARK: Begin Processing
-
-        await deletionRef.set(
-          {
-            status: "processing",
-            updatedAt: FieldValue.serverTimestamp(),
-          },
-          { merge: true }
-        );
-
-        // MARK: Find All Connections
-
-        const connections =
-          db.collection("connections");
-
-        const [
-          createdConnections,
-          joinedConnections,
-        ] = await Promise.all([
-          connections.where("userA", "==", uid).get(),
-          connections.where("userB", "==", uid).get(),
-        ]);
-
-        const connectionRefs = new Map();
-
-        for (const document of [
-          ...createdConnections.docs,
-          ...joinedConnections.docs,
-        ]) {
-
-          connectionRefs.set(
-            document.id,
-            document.ref
-          );
+        if (Date.now() >= deadline) {
+          break;
         }
-
-        // MARK: Clean Connections
-
-        for (const connectionRef of
-          connectionRefs.values()) {
-
-          await cleanConnection(
-            db,
-            connectionRef,
-            uid
-          );
-        }
-
-        // MARK: Remove Owned Beacon Documents
-
-        const ownedBeacons = await db
-          .collectionGroup("beacons")
-          .where("ownerID", "==", uid)
-          .get();
-
-        for (const beacon of ownedBeacons.docs) {
-
-          await db.recursiveDelete(beacon.ref);
-        }
-
-        // MARK: Remove Remaining View Receipts
-
-        const viewReceipts = await db
-          .collectionGroup("views")
-          .where("viewerID", "==", uid)
-          .get();
-
-        for (const receipt of viewReceipts.docs) {
-
-          await receipt.ref.delete();
-        }
-
-        // MARK: Remove User Profile And Devices
-
-        await db.recursiveDelete(userRef);
-
-        // MARK: Delete Authentication Account
 
         try {
-
-          await auth.deleteUser(uid);
+          await processDeletion(
+            document.id,
+            deadline
+          );
 
         } catch (error) {
 
-          if (error.code !== "auth/user-not-found") {
-            throw error;
-          }
+          console.error(
+            "Scheduled deletion recovery failed:",
+            error.code ?? "unknown"
+          );
         }
-
-        // MARK: Complete Deletion
-
-        // Retain a minimal deletion marker so previously
-        // issued authentication tokens cannot recreate data.
-
-        await deletionRef.set(
-          {
-            status: "completed",
-            completedAt: FieldValue.serverTimestamp(),
-          }
-        );
-
-        console.log(
-          "Lumori account deletion completed."
-        );
-
-      } catch (error) {
-
-        console.error(
-          "Lumori account deletion failed:",
-          error.code ?? "unknown"
-        );
-
-        await db.runTransaction(
-          async (transaction) => {
-
-            const current =
-              await transaction.get(deletionRef);
-
-            if (
-              current.exists &&
-              current.data().status !== "completed"
-            ) {
-
-              transaction.update(deletionRef, {
-                status: "retryPending",
-                updatedAt: FieldValue.serverTimestamp(),
-              });
-            }
-          }
-        );
-
-        // Allow Firebase to retry the failed event.
-
-        throw error;
       }
     }
   );
 
-// MARK: - Connection Cleanup
+// MARK: - Acquire Processing Lease
 
-async function cleanConnection(
-  db,
-  connectionRef,
-  uid
-) {
+async function acquireLease(db, ref) {
 
-  // Disconnect and preserve the other user's profile.
+  const leaseID = randomUUID();
 
-  await db.runTransaction(async (transaction) => {
+  return db.runTransaction(
+    async (transaction) => {
 
-    const snapshot =
-      await transaction.get(connectionRef);
+      const snapshot =
+        await transaction.get(ref);
 
-    if (!snapshot.exists) {
-      return;
-    }
+      if (!snapshot.exists) {
+        return null;
+      }
 
-    const connection =
-      snapshot.data();
+      const data = snapshot.data();
 
-    if (
-      connection.userA !== uid &&
-      connection.userB !== uid
-    ) {
-      return;
-    }
+      if (data.status === "completed") {
+        return null;
+      }
 
-    const otherUID =
-      connection.userA === uid
-        ? connection.userB
-        : connection.userA;
-
-    if (otherUID && otherUID !== uid) {
-
-      const otherRef = db
-        .collection("users")
-        .doc(otherUID);
-
-      const otherSnapshot =
-        await transaction.get(otherRef);
+      const expiry =
+        data.leaseExpiresAt?.toMillis() ?? 0;
 
       if (
-        otherSnapshot.exists &&
-        otherSnapshot.data().connectionID ===
-          connectionRef.id
+        data.leaseID &&
+        expiry > Date.now()
       ) {
-
-        transaction.update(otherRef, {
-          connectionID: FieldValue.delete(),
-        });
+        return null;
       }
+
+      const leaseExpiresAt =
+        Timestamp.fromMillis(
+          Date.now() + LEASE_MS
+        );
+
+      transaction.update(ref, {
+        status: "processing",
+        leaseID,
+        leaseExpiresAt,
+        nextAttemptAt: leaseExpiresAt,
+        attempts: FieldValue.increment(1),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+
+      return leaseID;
     }
+  );
+}
 
-    transaction.update(connectionRef, {
-      status: "disconnected",
-      disconnectedAt: FieldValue.serverTimestamp(),
-    });
-  });
+// MARK: - Validate Processing Lease
 
-  // MARK: Remove Personal Beacon Data
+function validateLease(
+  snapshot,
+  leaseID,
+  deadline
+) {
 
-  const beacons = await connectionRef
-    .collection("beacons")
-    .get();
-
-  for (const beacon of beacons.docs) {
-
-    if (beacon.data().ownerID === uid) {
-
-      await db.recursiveDelete(beacon.ref);
-
-    } else {
-
-      await beacon.ref
-        .collection("views")
-        .doc(uid)
-        .delete();
-    }
+  if (Date.now() >= deadline) {
+    throw new Error(
+      "Deletion work budget exhausted."
+    );
   }
 
-  // MARK: Remove Personal Connection References
+  if (!snapshot.exists) {
+    throw new Error(
+      "Deletion request no longer exists."
+    );
+  }
 
-  const remainingBeacons =
-    await connectionRef
-      .collection("beacons")
-      .limit(1)
-      .get();
+  const data = snapshot.data();
 
-  if (remainingBeacons.empty) {
+  if (
+    data.leaseID !== leaseID ||
+    data.status !== "processing" ||
+    (
+      data.leaseExpiresAt?.toMillis() ?? 0
+    ) <= Date.now()
+  ) {
+    throw new Error(
+      "Deletion processing lease lost."
+    );
+  }
+}
 
-    await db.recursiveDelete(connectionRef);
+// MARK: - Process Account Deletion
 
+async function processDeletion(
+  uid,
+  externalDeadline = Infinity
+) {
+
+  const db = getFirestore();
+  const auth = getAuth();
+
+  const deletionRef = db
+    .collection("accountDeletions")
+    .doc(uid);
+
+  const deadline = Math.min(
+    Date.now() + WORK_BUDGET_MS,
+    externalDeadline
+  );
+
+  const leaseID =
+    await acquireLease(db, deletionRef);
+
+  if (!leaseID) {
     return;
   }
 
-  // Preserve the other person's remaining beacons.
+  // Validate ownership inside destructive
+  // Firestore transactions.
 
-  await db.runTransaction(async (transaction) => {
+  async function guardedTransaction(work) {
 
-    const snapshot =
-      await transaction.get(connectionRef);
+    return db.runTransaction(
+      async (transaction) => {
 
-    if (!snapshot.exists) {
-      return;
+        const marker =
+          await transaction.get(deletionRef);
+
+        validateLease(
+          marker,
+          leaseID,
+          deadline
+        );
+
+        return work(transaction);
+      }
+    );
+  }
+
+  async function verifyLease() {
+
+    const marker =
+      await deletionRef.get();
+
+    validateLease(
+      marker,
+      leaseID,
+      deadline
+    );
+  }
+
+  try {
+
+    // MARK: Remove Owned Beacons
+
+    while (true) {
+
+      await verifyLease();
+
+      const beacons = await db
+        .collectionGroup("beacons")
+        .where("ownerID", "==", uid)
+        .limit(BATCH_SIZE)
+        .get();
+
+      if (beacons.empty) {
+        break;
+      }
+
+      for (const beacon of beacons.docs) {
+
+        let finished = false;
+
+        while (!finished) {
+
+          finished =
+            await guardedTransaction(
+              async (transaction) => {
+
+                const current =
+                  await transaction.get(
+                    beacon.ref
+                  );
+
+                if (
+                  !current.exists ||
+                  current.data().ownerID !== uid
+                ) {
+                  return true;
+                }
+
+                const views =
+                  await transaction.get(
+                    beacon.ref
+                      .collection("views")
+                      .limit(BATCH_SIZE)
+                  );
+
+                for (const view of views.docs) {
+                  transaction.delete(view.ref);
+                }
+
+                // Remove the parent only after
+                // all nested receipts are gone.
+
+                if (
+                  views.size < BATCH_SIZE
+                ) {
+                  transaction.delete(
+                    beacon.ref
+                  );
+
+                  return true;
+                }
+
+                return false;
+              }
+            );
+        }
+      }
     }
 
-    const connection =
-      snapshot.data();
+    // MARK: Remove Remaining View Receipts
 
-    const changes = {};
+    while (true) {
 
-    if (connection.userA === uid) {
-      changes.userA = FieldValue.delete();
+      await verifyLease();
+
+      const receipts = await db
+        .collectionGroup("views")
+        .where("viewerID", "==", uid)
+        .limit(BATCH_SIZE)
+        .get();
+
+      if (receipts.empty) {
+        break;
+      }
+
+      for (const receipt of receipts.docs) {
+
+        await guardedTransaction(
+          async (transaction) => {
+
+            const current =
+              await transaction.get(
+                receipt.ref
+              );
+
+            if (
+              current.exists &&
+              current.data().viewerID === uid
+            ) {
+              transaction.delete(receipt.ref);
+            }
+          }
+        );
+      }
     }
 
-    if (connection.userB === uid) {
-      changes.userB = FieldValue.delete();
+    // MARK: Clean All Connections
+
+    const connections =
+      db.collection("connections");
+
+    const [created, joined] =
+      await Promise.all([
+        connections
+          .where("userA", "==", uid)
+          .get(),
+        connections
+          .where("userB", "==", uid)
+          .get(),
+      ]);
+
+    const refs = new Map();
+
+    for (const document of [
+      ...created.docs,
+      ...joined.docs,
+    ]) {
+      refs.set(document.id, document.ref);
     }
 
-    if (Object.keys(changes).length > 0) {
+    for (const ref of refs.values()) {
 
-      transaction.update(
-        connectionRef,
-        changes
+      await guardedTransaction(
+        async (transaction) => {
+
+          const snapshot =
+            await transaction.get(ref);
+
+          if (!snapshot.exists) {
+            return;
+          }
+
+          const connection = snapshot.data();
+
+          // Never modify a reused connection
+          // belonging to unrelated users.
+
+          if (
+            connection.userA !== uid &&
+            connection.userB !== uid
+          ) {
+            return;
+          }
+
+          const otherUID =
+            connection.userA === uid
+              ? connection.userB
+              : connection.userA;
+
+          let otherRef = null;
+          let otherSnapshot = null;
+
+          if (otherUID && otherUID !== uid) {
+
+            otherRef = db
+              .collection("users")
+              .doc(otherUID);
+
+            otherSnapshot =
+              await transaction.get(otherRef);
+          }
+
+          const remaining =
+            await transaction.get(
+              ref.collection("beacons").limit(1)
+            );
+
+          // All reads precede writes.
+
+          if (
+            otherSnapshot?.exists &&
+            otherSnapshot.data().connectionID
+              === ref.id
+          ) {
+
+            transaction.update(otherRef, {
+              connectionID: FieldValue.delete(),
+            });
+          }
+
+          if (remaining.empty) {
+
+            // Delete only this connection document.
+            // Never recursively delete a reusable
+            // pairing-code path.
+
+            transaction.delete(ref);
+
+            return;
+          }
+
+          const changes = {
+            status: "disconnected",
+            disconnectedAt:
+              FieldValue.serverTimestamp(),
+          };
+
+          if (connection.userA === uid) {
+            changes.userA = FieldValue.delete();
+          }
+
+          if (connection.userB === uid) {
+            changes.userB = FieldValue.delete();
+          }
+
+          transaction.update(ref, changes);
+        }
       );
     }
-  });
+
+    // MARK: Remove User Profile And Devices
+
+    await verifyLease();
+
+    await db.recursiveDelete(
+      db.collection("users").doc(uid)
+    );
+
+    // MARK: Remove Authentication Account
+
+    await verifyLease();
+
+    try {
+
+      await auth.deleteUser(uid);
+
+    } catch (error) {
+
+      if (error.code !== "auth/user-not-found") {
+        throw error;
+      }
+    }
+
+    // MARK: Complete Deletion
+
+    await guardedTransaction(
+      async (transaction) => {
+
+        transaction.set(deletionRef, {
+          status: "completed",
+          completedAt:
+            FieldValue.serverTimestamp(),
+        });
+      }
+    );
+
+    console.log(
+      "Lumori account deletion completed."
+    );
+
+  } catch (error) {
+
+    console.error(
+      "Lumori account deletion failed:",
+      error.code ?? "unknown"
+    );
+
+    // MARK: Release Lease For Recovery
+
+    await db.runTransaction(
+      async (transaction) => {
+
+        const current =
+          await transaction.get(deletionRef);
+
+        if (!current.exists) {
+          return;
+        }
+
+        const data = current.data();
+
+        if (
+          data.status === "completed" ||
+          data.leaseID !== leaseID
+        ) {
+          return;
+        }
+
+        transaction.update(deletionRef, {
+          status: "retryPending",
+          leaseID: FieldValue.delete(),
+          leaseExpiresAt: FieldValue.delete(),
+          nextAttemptAt: Timestamp.fromMillis(
+            Date.now() + RETRY_DELAY_MS
+          ),
+          updatedAt:
+            FieldValue.serverTimestamp(),
+        });
+      }
+    );
+
+    throw error;
+  }
 }
+

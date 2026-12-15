@@ -1,4 +1,7 @@
-const { initializeApp } = require("firebase-admin/app");
+
+const {
+  initializeApp,
+} = require("firebase-admin/app");
 
 // MARK: - Firebase Initialization
 
@@ -9,6 +12,7 @@ initializeApp();
 const {
   deleteLumoriAccount,
   processLumoriAccountDeletion,
+  recoverLumoriAccountDeletions,
 } = require("./accountDeletion");
 
 exports.deleteLumoriAccount =
@@ -16,6 +20,9 @@ exports.deleteLumoriAccount =
 
 exports.processLumoriAccountDeletion =
   processLumoriAccountDeletion;
+
+exports.recoverLumoriAccountDeletions =
+  recoverLumoriAccountDeletions;
 
 // MARK: - Lumori Plus
 
