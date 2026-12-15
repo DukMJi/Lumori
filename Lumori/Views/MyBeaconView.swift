@@ -124,22 +124,29 @@ struct MyBeaconView: View {
                         alignment: .leading,
                         spacing: 30
                     ) {
-                        previewSection
+                        if hasCurrentBeacon {
 
-                        feelingSection
+                            sharedForTodaySection
 
-                        if !beaconStore
-                            .previousFeelings
-                            .isEmpty {
+                        } else {
 
-                            previousFeelingsSection
+                            previewSection
+
+                            feelingSection
+
+                            if !beaconStore
+                                .previousFeelings
+                                .isEmpty {
+
+                                previousFeelingsSection
+                            }
+
+                            reasonSection
+
+                            contributionsSection
+
+                            saveButton
                         }
-
-                        reasonSection
-
-                        contributionsSection
-
-                        saveButton
 
                         Spacer()
                             .frame(height: 18)
@@ -191,15 +198,142 @@ struct MyBeaconView: View {
         }
     }
 
+    // MARK: - Shared Today
+
+    private var sharedForTodaySection: some View {
+
+        VStack(spacing: 24) {
+
+            Text("Your beacon today")
+                .font(.caption)
+                .fontWeight(.medium)
+                .textCase(.uppercase)
+                .tracking(1.4)
+                .foregroundStyle(
+                    .white.opacity(0.45)
+                )
+
+            ShareBeaconPreview(
+                color:
+                    Color(
+                        hex:
+                            beaconStore
+                                .currentMyBeacon?
+                                .colorHex
+                            ?? "#A7B1C2"
+                    ),
+                isActive: true
+            )
+
+            if let beacon =
+                beaconStore.currentMyBeacon {
+
+                Text(beacon.feeling)
+                    .font(.title2)
+                    .fontWeight(.medium)
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+
+                if let reason =
+                    beacon.reason,
+                   !reason.isEmpty {
+
+                    Text(reason)
+                        .font(.body)
+                        .foregroundStyle(
+                            .white.opacity(0.68)
+                        )
+                        .multilineTextAlignment(.center)
+                }
+
+                if !beacon.contributions.isEmpty {
+
+                    FlowLayout(spacing: 9) {
+                        ForEach(
+                            beacon.contributions,
+                            id: \.self
+                        ) { contribution in
+
+                            Text(contribution)
+                                .font(.subheadline)
+                                .foregroundStyle(
+                                    .white.opacity(0.80)
+                                )
+                                .padding(
+                                    .horizontal,
+                                    13
+                                )
+                                .padding(
+                                    .vertical,
+                                    8
+                                )
+                                .background {
+                                    Capsule()
+                                        .fill(
+                                            Color.white
+                                                .opacity(0.06)
+                                        )
+                                }
+                        }
+                    }
+                }
+            }
+
+            Divider()
+                .overlay(
+                    Color.white.opacity(0.08)
+                )
+                .padding(.vertical, 4)
+
+            VStack(spacing: 7) {
+
+                Text(
+                    "Your beacon has been shared for today."
+                )
+                .font(.subheadline)
+                .fontWeight(.medium)
+                .foregroundStyle(.white)
+
+                Text(
+                    "A new beacon will be available tomorrow."
+                )
+                .font(.caption)
+                .foregroundStyle(
+                    .white.opacity(0.42)
+                )
+                .multilineTextAlignment(.center)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 30)
+        .padding(.horizontal, 20)
+        .background(
+            RoundedRectangle(
+                cornerRadius: 28,
+                style: .continuous
+            )
+            .fill(
+                Color.white.opacity(0.035)
+            )
+        )
+        .overlay {
+            RoundedRectangle(
+                cornerRadius: 28,
+                style: .continuous
+            )
+            .stroke(
+                .white.opacity(0.055),
+                lineWidth: 1
+            )
+        }
+    }
+    
     // MARK: - Preview
 
     private var previewSection: some View {
         VStack(spacing: 16) {
-            Text(
-                hasCurrentBeacon && !isEditingBeacon
-                    ? "Your beacon today"
-                    : "Your light"
-            )
+            Text("Your light")
+            
             .font(.caption)
             .fontWeight(.medium)
             .textCase(.uppercase)
@@ -267,20 +401,6 @@ struct MyBeaconView: View {
                         .white.opacity(0.48)
                     )
             }
-
-            if hasCurrentBeacon &&
-                !isEditingBeacon {
-
-                Text(
-                    "Sharing again today will update your current beacon."
-                )
-                .font(.caption)
-                .foregroundStyle(
-                    .white.opacity(0.36)
-                )
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 20)
-            }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 24)
@@ -322,14 +442,8 @@ struct MyBeaconView: View {
             spacing: 12
         ) {
             sectionHeader(
-                title:
-                    hasCurrentBeacon
-                    ? "How do you feel now?"
-                    : "How are you feeling?",
-                subtitle:
-                    hasCurrentBeacon
-                    ? "Update today's beacon whenever it changes."
-                    : "A few words are enough."
+                title: "How are you feeling?",
+                subtitle: "A few words are enough."
             )
 
             TextField(
@@ -493,16 +607,11 @@ struct MyBeaconView: View {
             HStack(spacing: 8) {
                 Image(
                     systemName:
-                        hasCurrentBeacon
-                        ? "arrow.triangle.2.circlepath"
-                        : "light.beacon.max.fill"
+                        "light.beacon.max.fill"
                 )
 
-                Text(
-                    hasCurrentBeacon
-                    ? "Update Today"
-                    : "Share Beacon"
-                )
+                Text("Share Beacon")
+                    .fontWeight(.semibold)
                 .fontWeight(.semibold)
             }
             .frame(maxWidth: .infinity)
@@ -578,11 +687,7 @@ struct MyBeaconView: View {
                     )
             }
 
-            Text(
-                hasCurrentBeacon
-                ? "Beacon updated"
-                : "Beacon shared"
-            )
+            Text("Beacon shared")
             .font(.subheadline)
             .fontWeight(.medium)
         }

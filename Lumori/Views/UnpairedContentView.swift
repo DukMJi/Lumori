@@ -2,7 +2,7 @@ import SwiftUI
 
 // MARK: - Unpaired Content View
 
-/// Lumori's normal experience before the user connects with a partner.
+/// Lumori's normal experience before the user connects with someone.
 ///
 /// Anonymous users can explore Lumori and create their own beacon
 /// without first creating an account. Account security and pairing
@@ -17,6 +17,7 @@ struct UnpairedContentView: View {
     // MARK: - Body
 
     var body: some View {
+
         TabView {
 
             // MARK: Beacon
@@ -31,10 +32,9 @@ struct UnpairedContentView: View {
 
             // MARK: Sea
 
-            LanternHistoryView(
-                myEntries: [],
-                partnerEntries: []
-            )
+            NavigationStack {
+                LumoriPlusView()
+            }
             .tabItem {
                 Label(
                     "Sea",
@@ -64,13 +64,16 @@ struct UnpairedContentView: View {
     // MARK: - Unpaired Beacon
 
     private var unpairedBeacon: some View {
+
         ZStack {
+
             PartnerBeaconView(
                 partnerBeacon: nil,
                 showsEmptyStateMessage: false
             )
 
             VStack {
+
                 Spacer()
 
                 connectCard
@@ -83,6 +86,7 @@ struct UnpairedContentView: View {
     // MARK: - Connect Card
 
     private var connectCard: some View {
+
         VStack(spacing: 10) {
 
             Text(
@@ -101,8 +105,11 @@ struct UnpairedContentView: View {
             .multilineTextAlignment(.center)
 
             Button {
+
                 isShowingPairing = true
+
             } label: {
+
                 Label(
                     "Connect with someone",
                     systemImage: "link"
@@ -121,6 +128,7 @@ struct UnpairedContentView: View {
         }
         .padding(16)
         .background {
+
             RoundedRectangle(
                 cornerRadius: 18
             )
@@ -128,6 +136,7 @@ struct UnpairedContentView: View {
                 Color.black.opacity(0.52)
             )
             .overlay {
+
                 RoundedRectangle(
                     cornerRadius: 18
                 )
@@ -143,6 +152,7 @@ struct UnpairedContentView: View {
 // MARK: - Preview
 
 #Preview {
+
     UnpairedContentView()
         .environmentObject(
             BeaconStore()
@@ -161,5 +171,8 @@ struct UnpairedContentView: View {
         )
         .environmentObject(
             FirebaseAuthService()
+        )
+        .environmentObject(
+            LumoriPlusService.shared
         )
 }

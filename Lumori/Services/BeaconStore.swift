@@ -7,8 +7,11 @@ import FirebaseFirestore
 
 /// Manages the current user's beacon entries.
 ///
-/// Lumori keeps one user beacon per calendar day. Saving again on the
-/// same day updates that day's entry instead of creating a duplicate.
+/// Free Lumori allows one user beacon per calendar day.
+///
+/// Once today's beacon has been shared, it cannot be edited or replaced.
+/// Lumori+ will eventually support additional beacon shares during the
+/// same calendar day.
 ///
 /// Entries are stored locally first and synchronized to Firebase.
 ///
@@ -164,13 +167,10 @@ final class BeaconStore: ObservableObject {
 
     // MARK: - Saving
 
-    /// Saves or updates the current user's beacon for today.
+    /// Saves the current user's beacon for today.
     ///
-    /// The beacon is written locally immediately. Lumori then
-    /// synchronizes the same entry to Firestore in the background.
-    ///
-    /// When today's beacon already exists, its UUID is preserved so
-    /// the update represents the same daily beacon.
+    /// Free Lumori allows exactly one beacon per calendar day.
+    /// Once today's beacon exists, additional save attempts are ignored.
     func saveBeacon(
         feeling: String,
         reason: String?,
@@ -180,12 +180,34 @@ final class BeaconStore: ObservableObject {
 
         let cleanedFeeling =
             feeling.trimmingCharacters(
-                in:
-                    .whitespacesAndNewlines
+                in: .whitespacesAndNewlines
             )
 
-        guard !cleanedFeeling.isEmpty
-        else {
+        guard !cleanedFeeling.isEmpty else {
+            return
+        }
+
+        let now = Date()
+
+        // MARK: Free Daily Limit
+
+        let alreadySharedToday =
+            entries.contains { entry in
+
+                Calendar
+                    .autoupdatingCurrent
+                    .isDate(
+                        entry.date,
+                        inSameDayAs: now
+                    )
+            }
+
+        guard !alreadySharedToday else {
+
+            print(
+                "💡 Free daily beacon limit reached"
+            )
+
             return
         }
 
@@ -198,8 +220,7 @@ final class BeaconStore: ObservableObject {
             contributions
                 .map {
                     $0.trimmingCharacters(
-                        in:
-                            .whitespacesAndNewlines
+                        in: .whitespacesAndNewlines
                     )
                 }
                 .filter {
@@ -207,85 +228,27 @@ final class BeaconStore: ObservableObject {
                 }
                 .prefix(3)
 
-        let now = Date()
+        // MARK: Create Today's Beacon
 
-        let entryToSave:
-            BeaconEntry
-
-        // MARK: Update Existing Day
-
-        if let todayIndex =
-            entries.firstIndex(
-                where: {
-
-                    Calendar
-                        .autoupdatingCurrent
-                        .isDate(
-                            $0.date,
-                            inSameDayAs:
-                                now
-                        )
-                }
-            ) {
-
-            let existingEntry =
-                entries[
-                    todayIndex
-                ]
-
-            let updatedEntry =
-                BeaconEntry(
-                    id:
-                        existingEntry.id,
-                    feeling:
-                        cleanedFeeling,
-                    reason:
-                        cleanedReason,
-                    contributions:
-                        Array(
-                            cleanedContributions
-                        ),
-                    colorHex:
-                        colorHex,
-                    date:
-                        now
-                )
-
-            entries[
-                todayIndex
-            ] =
-                updatedEntry
-
-            entryToSave =
-                updatedEntry
-
-        } else {
-
-            // MARK: Create New Day
-
-            let newEntry =
-                BeaconEntry(
-                    feeling:
-                        cleanedFeeling,
-                    reason:
-                        cleanedReason,
-                    contributions:
-                        Array(
-                            cleanedContributions
-                        ),
-                    colorHex:
-                        colorHex,
-                    date:
-                        now
-                )
-
-            entries.append(
-                newEntry
+        let newEntry =
+            BeaconEntry(
+                feeling:
+                    cleanedFeeling,
+                reason:
+                    cleanedReason,
+                contributions:
+                    Array(
+                        cleanedContributions
+                    ),
+                colorHex:
+                    colorHex,
+                date:
+                    now
             )
 
-            entryToSave =
-                newEntry
-        }
+        entries.append(
+            newEntry
+        )
 
         // MARK: Local Persistence
 
@@ -298,9 +261,8 @@ final class BeaconStore: ObservableObject {
         // MARK: Firebase Synchronization
 
         Task {
-
             await syncBeaconToFirestore(
-                entryToSave
+                newEntry
             )
         }
     }

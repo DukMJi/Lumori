@@ -17,7 +17,7 @@ struct OnboardingView: View {
     @State
     private var currentPage = 0
 
-    private let pageCount = 5
+    private let pageCount = 4
 
     var body: some View {
         ZStack {
@@ -56,7 +56,7 @@ struct OnboardingView: View {
                 OnboardingPaperPage(
                     number: "II",
                     symbol: "light.beacon.max",
-                    title: "Your partner’s\nbeacon",
+                    title: "A light from\nsomeone close",
                     message:
                         "Their newest feeling becomes the light in the lighthouse. Tap it to see what they chose to share."
                 )
@@ -66,29 +66,19 @@ struct OnboardingView: View {
                 OnboardingPaperPage(
                     number: "III",
                     symbol: "square.and.pencil",
-                    title: "Share when\nyou want",
+                    title: "One beacon\nat a time",
                     message:
-                        "Choose a feeling, add what’s contributing to it, and update it whenever you need. Your newest beacon replaces the previous one for that day."
-                )
-            ),
-            
-            AnyView(
-                OnboardingPaperPage(
-                    number: "IV",
-                    symbol: "bell.slash",
-                    title: "Only if you\nwant to know",
-                    message:
-                        "Lumori can quietly notify you when your partner shares a beacon. Notifications are off by default and can be changed anytime in Settings."
+                        "Choose a feeling and add as much or as little context as you want. Your beacon can be updated throughout the day."
                 )
             ),
 
             AnyView(
                 OnboardingPaperPage(
-                    number: "V",
-                    symbol: "water.waves",
+                    number: "IV",
+                    symbol: "leaf",
                     title: "Nothing to\nkeep up with",
                     message:
-                        "No streaks. No activity status. No pressure. Previous beacons simply drift into Sea."
+                        "No streaks. No activity status. No pressure. Open Lumori when you want to understand how someone close to you is feeling."
                 )
             )
         ]
