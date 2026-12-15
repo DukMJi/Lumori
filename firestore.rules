@@ -1,0 +1,468 @@
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // MARK: - Helpers
+
+    function accountIsActive(userId) {
+      return !exists(
+        /databases/$(database)/documents/accountDeletions/$(userId)
+      );
+    }
+
+    function signedIn() {
+      return request.auth != null
+        && accountIsActive(request.auth.uid);
+    }
+
+    function validUserDocument(userId) {
+      return request.resource.data.keys().hasOnly([
+          'id',
+          'createdAt',
+          'connectionID',
+          'displayName'
+        ])
+        && request.resource.data.id == userId
+        && request.resource.data.createdAt is timestamp
+        && (
+          !request.resource.data.keys().hasAny(['displayName'])
+          || (
+            request.resource.data.displayName is string
+            && request.resource.data.displayName.size() <= 50
+          )
+        )
+        && (
+          !request.resource.data.keys().hasAny(['connectionID'])
+          || request.resource.data.connectionID is string
+        );
+    }
+
+    function validDeviceDocument() {
+      return request.resource.data.keys().hasOnly([
+          'fcmToken',
+          'notificationsEnabled',
+          'updatedAt'
+        ])
+        && request.resource.data.fcmToken is string
+        && request.resource.data.fcmToken.size() > 0
+        && request.resource.data.notificationsEnabled is bool
+        && request.resource.data.updatedAt is timestamp;
+    }
+
+    function connectionIncludesUser(connectionId, userId) {
+      return exists(
+          /databases/$(database)/documents/connections/$(connectionId)
+        )
+        && get(
+          /databases/$(database)/documents/connections/$(connectionId)
+        ).data.status == 'connected'
+        && (
+          get(
+            /databases/$(database)/documents/connections/$(connectionId)
+          ).data.userA == userId
+          ||
+          (
+            get(
+              /databases/$(database)/documents/connections/$(connectionId)
+            ).data.keys().hasAny(['userB'])
+            &&
+            get(
+              /databases/$(database)/documents/connections/$(connectionId)
+            ).data.userB == userId
+          )
+        );
+    }
+
+    function connectedWith(userId) {
+      return signedIn()
+        && accountIsActive(userId)
+        && exists(
+          /databases/$(database)/documents/users/$(request.auth.uid)
+        )
+        && get(
+          /databases/$(database)/documents/users/$(request.auth.uid)
+        ).data.keys().hasAny(['connectionID'])
+        && connectionIncludesUser(
+          get(
+            /databases/$(database)/documents/users/$(request.auth.uid)
+          ).data.connectionID,
+          request.auth.uid
+        )
+        && connectionIncludesUser(
+          get(
+            /databases/$(database)/documents/users/$(request.auth.uid)
+          ).data.connectionID,
+          userId
+        );
+    }
+
+    function activeConnectionMember(connectionId) {
+      return signedIn()
+        && connectionIncludesUser(
+          connectionId,
+          request.auth.uid
+        )
+        && accountIsActive(
+          get(
+            /databases/$(database)/documents/connections/$(connectionId)
+          ).data.userA
+        )
+        && accountIsActive(
+          get(
+            /databases/$(database)/documents/connections/$(connectionId)
+          ).data.userB
+        );
+    }
+
+    // MARK: - Account Deletion
+
+    // Deletion records are managed exclusively by
+    // the Firebase Admin SDK.
+
+    match /accountDeletions/{userId} {
+      allow read, write: if false;
+    }
+
+    // MARK: - Users
+
+    match /users/{userId} {
+
+      allow get: if signedIn()
+        && accountIsActive(userId)
+        && (
+          request.auth.uid == userId
+          || connectedWith(userId)
+        );
+
+      allow list: if false;
+
+      // Initial profile creation.
+
+      allow create: if signedIn()
+        && request.auth.uid == userId
+        && validUserDocument(userId)
+        && !request.resource.data.keys().hasAny([
+          'connectionID'
+        ]);
+
+      // Normal profile updates.
+
+      allow update: if signedIn()
+        && request.auth.uid == userId
+        && validUserDocument(userId)
+        && request.resource.data
+          .diff(resource.data)
+          .affectedKeys()
+          .hasOnly([
+            'id',
+            'createdAt',
+            'displayName'
+          ]);
+
+      // MARK: Profile Pairing
+
+      allow update: if signedIn()
+        && accountIsActive(userId)
+        && !resource.data.keys().hasAny([
+          'connectionID'
+        ])
+        && request.resource.data.keys().hasAny([
+          'connectionID'
+        ])
+        && request.resource.data
+          .diff(resource.data)
+          .affectedKeys()
+          .hasOnly([
+            'connectionID'
+          ])
+        && request.resource.data.connectionID is string
+        && getAfter(
+          /databases/$(database)/documents/connections/$(request.resource.data.connectionID)
+        ).data.status == 'connected'
+        && getAfter(
+          /databases/$(database)/documents/connections/$(request.resource.data.connectionID)
+        ).data.userB == request.auth.uid
+        && (
+          getAfter(
+            /databases/$(database)/documents/connections/$(request.resource.data.connectionID)
+          ).data.userA == userId
+          ||
+          getAfter(
+            /databases/$(database)/documents/connections/$(request.resource.data.connectionID)
+          ).data.userB == userId
+        );
+
+      // MARK: Profile Disconnection
+
+      allow update: if signedIn()
+        && accountIsActive(userId)
+        && resource.data.keys().hasAny([
+          'connectionID'
+        ])
+        && !request.resource.data.keys().hasAny([
+          'connectionID'
+        ])
+        && request.resource.data
+          .diff(resource.data)
+          .affectedKeys()
+          .hasOnly([
+            'connectionID'
+          ])
+        && getAfter(
+          /databases/$(database)/documents/connections/$(resource.data.connectionID)
+        ).data.status == 'disconnected'
+        && (
+          getAfter(
+            /databases/$(database)/documents/connections/$(resource.data.connectionID)
+          ).data.userA == request.auth.uid
+          ||
+          getAfter(
+            /databases/$(database)/documents/connections/$(resource.data.connectionID)
+          ).data.userB == request.auth.uid
+        )
+        && (
+          getAfter(
+            /databases/$(database)/documents/connections/$(resource.data.connectionID)
+          ).data.userA == userId
+          ||
+          getAfter(
+            /databases/$(database)/documents/connections/$(resource.data.connectionID)
+          ).data.userB == userId
+        );
+
+      // Permanent deletion requires the backend.
+
+      allow delete: if false;
+
+      // MARK: - Notification Devices
+
+      match /devices/{deviceId} {
+
+        allow get, list: if signedIn()
+          && request.auth.uid == userId;
+
+        allow create, update: if signedIn()
+          && request.auth.uid == userId
+          && validDeviceDocument();
+
+        allow delete: if signedIn()
+          && request.auth.uid == userId;
+      }
+    }
+
+    // MARK: - Connections
+
+    match /connections/{connectionId} {
+
+      // Members may read their connection.
+      // Waiting invitations may be retrieved by code.
+
+      allow get: if signedIn()
+        && (
+          !exists(
+            /databases/$(database)/documents/connections/$(connectionId)
+          )
+          ||
+          (
+            resource.data.keys().hasAny(['userA'])
+            && resource.data.userA == request.auth.uid
+          )
+          ||
+          (
+            resource.data.keys().hasAny(['userB'])
+            && resource.data.userB == request.auth.uid
+          )
+          ||
+          (
+            resource.data.status == 'waiting'
+            && accountIsActive(resource.data.userA)
+          )
+        );
+
+      allow list: if false;
+
+      // MARK: Create Invitation
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly([
+          'id',
+          'userA',
+          'userB',
+          'createdAt',
+          'connectedAt',
+          'status'
+        ])
+        && request.resource.data.id == connectionId
+        && request.resource.data.userA == request.auth.uid
+        && request.resource.data.status == 'waiting'
+        && request.resource.data.createdAt is timestamp
+        && !request.resource.data.keys().hasAny([
+          'userB',
+          'connectedAt'
+        ]);
+
+      // MARK: Join Invitation
+
+      allow update: if signedIn()
+        && accountIsActive(resource.data.userA)
+        && resource.data.status == 'waiting'
+        && resource.data.userA != request.auth.uid
+        && !resource.data.keys().hasAny([
+          'userB'
+        ])
+        && request.resource.data.status == 'connected'
+        && request.resource.data.userA == resource.data.userA
+        && request.resource.data.userB == request.auth.uid
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.connectedAt is timestamp
+        && request.resource.data
+          .diff(resource.data)
+          .affectedKeys()
+          .hasOnly([
+            'userB',
+            'connectedAt',
+            'status'
+          ])
+        && getAfter(
+          /databases/$(database)/documents/users/$(resource.data.userA)
+        ).data.connectionID == connectionId
+        && getAfter(
+          /databases/$(database)/documents/users/$(request.auth.uid)
+        ).data.connectionID == connectionId;
+
+      // MARK: Disconnect
+
+      allow update: if signedIn()
+        && resource.data.status == 'connected'
+        && accountIsActive(resource.data.userA)
+        && accountIsActive(resource.data.userB)
+        && (
+          resource.data.userA == request.auth.uid
+          ||
+          resource.data.userB == request.auth.uid
+        )
+        && request.resource.data.status == 'disconnected'
+        && request.resource.data.userA == resource.data.userA
+        && request.resource.data.userB == resource.data.userB
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.connectedAt == resource.data.connectedAt
+        && request.resource.data
+          .diff(resource.data)
+          .affectedKeys()
+          .hasOnly([
+            'status',
+            'disconnectedAt'
+          ])
+        && !getAfter(
+          /databases/$(database)/documents/users/$(resource.data.userA)
+        ).data.keys().hasAny([
+          'connectionID'
+        ])
+        && !getAfter(
+          /databases/$(database)/documents/users/$(resource.data.userB)
+        ).data.keys().hasAny([
+          'connectionID'
+        ]);
+
+      allow delete: if false;
+
+      // MARK: - Beacons
+
+      match /beacons/{beaconId} {
+
+        allow read: if activeConnectionMember(
+          connectionId
+        );
+
+        allow create: if activeConnectionMember(
+            connectionId
+          )
+          && request.resource.data.keys().hasOnly([
+            'id',
+            'ownerID',
+            'feeling',
+            'reason',
+            'contributions',
+            'colorHex',
+            'date',
+            'dateKey',
+            'updatedAt'
+          ])
+          && request.resource.data.ownerID == request.auth.uid
+          && request.resource.data.id is string
+          && request.resource.data.feeling is string
+          && request.resource.data.colorHex is string
+          && request.resource.data.dateKey is string
+          && request.resource.data.contributions is list
+          && request.resource.data.date is timestamp
+          && request.resource.data.updatedAt is timestamp
+          && (
+            !request.resource.data.keys().hasAny([
+              'reason'
+            ])
+            || request.resource.data.reason is string
+          );
+
+        // Existing update permissions are preserved until
+        // server-side daily sharing enforcement is implemented.
+
+        allow update: if activeConnectionMember(
+            connectionId
+          )
+          && resource.data.ownerID == request.auth.uid
+          && request.resource.data.ownerID == request.auth.uid
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.dateKey == resource.data.dateKey;
+
+        allow delete: if false;
+
+        // MARK: - Beacon Views
+
+        // Existing receipt permissions are preserved until
+        // the final Free-release restrictions are applied.
+
+        match /views/{viewerId} {
+
+          allow read: if activeConnectionMember(
+            connectionId
+          );
+
+          allow create: if activeConnectionMember(
+              connectionId
+            )
+            && viewerId == request.auth.uid
+            && request.resource.data.keys().hasOnly([
+              'viewerID',
+              'viewedAt'
+            ])
+            && request.resource.data.viewerID == request.auth.uid
+            && request.resource.data.viewedAt is timestamp
+            && get(
+              /databases/$(database)/documents/connections/$(connectionId)/beacons/$(beaconId)
+            ).data.ownerID != request.auth.uid;
+
+          allow update: if activeConnectionMember(
+              connectionId
+            )
+            && viewerId == request.auth.uid
+            && resource.data.viewerID == request.auth.uid
+            && request.resource.data.viewerID == request.auth.uid
+            && request.resource.data.keys().hasOnly([
+              'viewerID',
+              'viewedAt'
+            ])
+            && request.resource.data.viewedAt is timestamp
+            && get(
+              /databases/$(database)/documents/connections/$(connectionId)/beacons/$(beaconId)
+            ).data.ownerID != request.auth.uid;
+
+          allow delete: if false;
+        }
+      }
+    }
+  }
+}
