@@ -631,6 +631,25 @@ struct SettingsView: View {
     private var helpSection: some View {
         Section("Help") {
 
+            Link(destination: URL(
+                string: "https://lumori-e52bc.web.app/privacy"
+            )!) {
+                Label(
+                    "Privacy Policy",
+                    systemImage: "hand.raised"
+                )
+            }
+
+            Link(destination: URL(
+                string: "https://lumori-e52bc.web.app/support"
+            )!) {
+                Label(
+                    "Support",
+                    systemImage: "questionmark.circle"
+                )
+            }
+
+
             Button {
                 isShowingIntroduction = true
             } label: {
