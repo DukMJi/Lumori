@@ -78,39 +78,10 @@ final class NotificationManager: ObservableObject {
     /// while Lumori+ is still unavailable.
     func enforceFreeReleaseNotificationPolicy() async {
 
+        // Lumori Free does not require a messaging registration.
         isEnabled = false
 
         savePreference(false)
-
-        guard Auth.auth().currentUser != nil else {
-            print(
-                "🔕 Free notification policy waiting for Firebase user"
-            )
-            return
-        }
-
-        if latestFCMToken == nil {
-            latestFCMToken =
-                await fetchCurrentFCMToken()
-        }
-
-        guard latestFCMToken != nil else {
-            print(
-                "🔕 Free notification policy waiting for FCM token"
-            )
-            return
-        }
-
-        let didUpdate =
-            await updateDeviceRegistration(
-                notificationsEnabled: false
-            )
-
-        if didUpdate {
-            print(
-                "🔕 Free notification policy applied"
-            )
-        }
     }
 
     // MARK: - FCM Token Fetch
@@ -153,6 +124,14 @@ final class NotificationManager: ObservableObject {
     ) async {
 
         errorMessage = nil
+
+        guard LumoriPlusService.shared.hasAccess(
+            to: .notifications
+        ) else {
+            isEnabled = false
+            savePreference(false)
+            return
+        }
 
         if enabled {
 
@@ -299,6 +278,12 @@ final class NotificationManager: ObservableObject {
     private func updateDeviceRegistration(
         notificationsEnabled: Bool
     ) async -> Bool {
+
+        guard LumoriPlusService.shared.hasAccess(
+            to: .notifications
+        ) else {
+            return false
+        }
 
         guard let user =
                 Auth.auth().currentUser

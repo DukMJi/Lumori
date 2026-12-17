@@ -1,6 +1,6 @@
 import Foundation
 
-struct LumoriConnection: Codable, Identifiable {
+nonisolated struct LumoriConnection: Codable, Identifiable, Sendable {
 
     var id: String
 

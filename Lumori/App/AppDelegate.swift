@@ -34,7 +34,8 @@ final class AppDelegate:
         // This only registers the app with APNs so Firebase Messaging
         // can obtain a valid device token. The user-facing notification
         // authorization remains separate.
-        application.registerForRemoteNotifications()
+        // Remote notifications are reserved for Lumori+.
+        Messaging.messaging().isAutoInitEnabled = false
 
         return true
     }
@@ -73,11 +74,7 @@ final class AppDelegate:
                 return
             }
 
-            print(
-                "📨 FCM token received:"
-            )
-
-            print(token)
+            print("FCM token received.")
 
             Task {
                 await NotificationManager
@@ -111,13 +108,7 @@ final class AppDelegate:
             return
         }
 
-        print(
-            "📨 FCM token refreshed:"
-        )
-
-        print(
-            fcmToken
-        )
+        print("FCM token refreshed.")
 
         Task {
             await NotificationManager

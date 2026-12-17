@@ -571,7 +571,7 @@ final class ConnectionStore: ObservableObject {
                     .collection("connections")
                     .document(connectionID)
 
-            try await db.runTransaction {
+            _ = try await db.runTransaction {
                 transaction,
                 errorPointer in
 

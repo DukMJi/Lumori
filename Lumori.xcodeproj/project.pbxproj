@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0E55BC6754E347D59F734AA5 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = ECA0E1757E8847DA88432CEA /* PrivacyInfo.xcprivacy */; };
 		65281CAC3043A077005EF986 /* FirebaseAuth in Frameworks */ = {isa = PBXBuildFile; productRef = 65281CAB3043A077005EF986 /* FirebaseAuth */; };
 		65281CAE3043A07F005EF986 /* FirebaseFirestore in Frameworks */ = {isa = PBXBuildFile; productRef = 65281CAD3043A07F005EF986 /* FirebaseFirestore */; };
 		65281CB0304C8B5E005EF986 /* BeaconSeenService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65281CAF304C8B5E005EF986 /* BeaconSeenService.swift */; };
@@ -53,6 +54,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		ECA0E1757E8847DA88432CEA /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		65281CAF304C8B5E005EF986 /* BeaconSeenService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BeaconSeenService.swift; sourceTree = "<group>"; };
 		65281CB1304C9077005EF986 /* NotificationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationManager.swift; sourceTree = "<group>"; };
 		65281CB5304C9BD8005EF986 /* Lumori.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Lumori.entitlements; sourceTree = "<group>"; };
@@ -227,6 +229,7 @@
 				65987DA630392A8C00B9E22A /* Views */,
 				65987DA730392A8C00B9E22A /* Assets.xcassets */,
 				65987DA830392A8C00B9E22A /* GoogleService-Info.plist */,
+				ECA0E1757E8847DA88432CEA /* PrivacyInfo.xcprivacy */,
 				65987DC830392D2B00B9E22A /* LumoriLoop.mp3 */,
 			);
 			path = Lumori;
@@ -310,6 +313,7 @@
 			files = (
 				65987DC930392D2B00B9E22A /* LumoriLoop.mp3 in Resources */,
 				65987DAA30392A8C00B9E22A /* GoogleService-Info.plist in Resources */,
+				0E55BC6754E347D59F734AA5 /* PrivacyInfo.xcprivacy in Resources */,
 				65987DAB30392A8C00B9E22A /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
