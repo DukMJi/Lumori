@@ -1,4 +1,6 @@
 import SwiftUI
+import FirebaseAuth
+import FirebaseFunctions
 
 // MARK: - Settings View
 
@@ -77,6 +79,18 @@ struct SettingsView: View {
             Form {
 
                 connectionSection
+
+                Section("Safety") {
+                    NavigationLink {
+                        LumoriSafetyView()
+                    } label: {
+                        Label(
+                            "Safety & Blocked Accounts",
+                            systemImage: "shield"
+                        )
+                    }
+                }
+
 
                 accountSection
 
@@ -895,4 +909,489 @@ struct SettingsView: View {
         .environmentObject(
             LumoriPlusService.shared
         )
+}
+
+
+// MARK: - Lumori Safety
+
+/// Free safety controls available to every Lumori account.
+/// All sensitive operations are validated by Cloud Functions.
+
+private struct LumoriSafetyView: View {
+
+    @EnvironmentObject
+    private var connectionStore: ConnectionStore
+
+    @EnvironmentObject
+    private var partnerBeaconStore: PartnerBeaconStore
+
+    @EnvironmentObject
+    private var firebaseAuthService: FirebaseAuthService
+
+    private struct BlockedPartner: Identifiable {
+        let id: String
+        let name: String
+    }
+
+    @State private var blockedPartners: [BlockedPartner] = []
+    @State private var isBusy = false
+    @State private var message: String?
+    @State private var isReporting = false
+    @State private var blockTarget: PartnerConnection?
+    @State private var reportTarget: PartnerConnection?
+    @State private var reportBeaconID: String?
+    @State private var category = "harassment"
+    @State private var details = ""
+    @State private var includeBeacon = false
+
+    private let categories = [
+        "harassment",
+        "threat",
+        "sexual",
+        "hate",
+        "other"
+    ]
+
+    var body: some View {
+        Form {
+
+            Section("Community Safety") {
+                Text(
+                    "Threats, harassment, hate, sexual abuse and other abusive behavior are not permitted in Lumori."
+                )
+                .font(.footnote)
+
+                Link(
+                    "Contact Support",
+                    destination: URL(
+                        string: "https://lumori-e52bc.web.app/support"
+                    )!
+                )
+            }
+
+            if let partner = connectionStore.connection {
+
+                Section("Current Partner") {
+
+                    Text(partner.partnerName)
+
+                    Button {
+                        reportTarget = partner
+
+                        reportBeaconID =
+                            partnerBeaconStore.currentBeacon?
+                                .id.uuidString
+
+                        includeBeacon =
+                            reportBeaconID != nil
+
+                        category = "harassment"
+                        details = ""
+                        isReporting = true
+
+                    } label: {
+                        Label(
+                            "Report a Concern",
+                            systemImage: "flag"
+                        )
+                    }
+
+                    Button(role: .destructive) {
+                        blockTarget = partner
+                    } label: {
+                        Label(
+                            "Block Partner",
+                            systemImage: "hand.raised"
+                        )
+                    }
+                }
+            }
+
+            Section("Blocked Accounts") {
+
+                if blockedPartners.isEmpty {
+                    Text("No blocked accounts")
+                        .foregroundStyle(.secondary)
+                }
+
+                ForEach(blockedPartners) { partner in
+                    HStack {
+                        Text(partner.name)
+
+                        Spacer()
+
+                        Button("Unblock") {
+                            Task {
+                                await unblock(partner)
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            }
+
+            if isBusy {
+                Section {
+                    ProgressView()
+                }
+            }
+        }
+        .disabled(isBusy)
+        .navigationTitle("Safety")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await reloadBlockedPartners()
+        }
+        .confirmationDialog(
+            "Block this person?",
+            isPresented: Binding(
+                get: { blockTarget != nil },
+                set: {
+                    if !$0 { blockTarget = nil }
+                }
+            ),
+            titleVisibility: .visible,
+            presenting: blockTarget
+        ) { partner in
+            Button("Block Partner", role: .destructive) {
+                Task {
+                    await block(partner)
+                }
+            }
+
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text(
+                "This ends your connection and prevents these accounts from pairing again unless the block is removed."
+            )
+        }
+        .sheet(isPresented: $isReporting) {
+            reportForm
+        }
+        .alert(
+            "Lumori Safety",
+            isPresented: Binding(
+                get: { message != nil },
+                set: {
+                    if !$0 { message = nil }
+                }
+            )
+        ) {
+            Button("OK") {
+                message = nil
+            }
+        } message: {
+            Text(message ?? "")
+        }
+    }
+
+    // MARK: - Report Form
+
+    private var reportForm: some View {
+        NavigationStack {
+            Form {
+
+                Section("Reason") {
+                    Picker("Category", selection: $category) {
+                        ForEach(categories, id: \.self) {
+                            Text($0.capitalized)
+                                .tag($0)
+                        }
+                    }
+                }
+
+                Section("Optional Details") {
+                    TextField(
+                        "Describe your concern",
+                        text: $details,
+                        axis: .vertical
+                    )
+                    .lineLimit(3...6)
+
+                    Text("\(details.utf16.count)/500")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if reportBeaconID != nil {
+                    Section("Evidence") {
+                        Toggle(
+                            "Include today's partner beacon",
+                            isOn: $includeBeacon
+                        )
+                    }
+                }
+
+                Section {
+                    Text(
+                        "Your report and any included beacon will be available to Lumori's authorized moderator for review. The reported person cannot access the report."
+                    )
+                    .font(.footnote)
+                }
+
+                Section {
+                    Button("Submit Report") {
+                        Task {
+                            await submitReport()
+                        }
+                    }
+                    .disabled(
+                        isBusy ||
+                        details.utf16.count > 500 ||
+                        reportTarget == nil
+                    )
+                }
+            }
+            .disabled(isBusy)
+            .navigationTitle("Report a Concern")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        isReporting = false
+                    }
+                    .disabled(isBusy)
+                }
+            }
+            .interactiveDismissDisabled(isBusy)
+        }
+    }
+
+    // MARK: - Cloud Functions
+
+    private func request(
+        _ name: String,
+        data: [String: Any] = [:]
+    ) async throws -> [String: Any] {
+
+        let result = try await Functions.functions(
+            region: "us-central1"
+        )
+        .httpsCallable(name)
+        .call(data)
+
+        guard let response = result.data as? [String: Any] else {
+            throw NSError(
+                domain: "LumoriSafety",
+                code: 1,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "Lumori received an unexpected response."
+                ]
+            )
+        }
+
+        return response
+    }
+
+    private func reloadBlockedPartners() async {
+        guard !isBusy else { return }
+
+        let uid = firebaseAuthService.currentUserID
+
+        isBusy = true
+        defer { isBusy = false }
+
+        do {
+            let response = try await request(
+                "listLumoriBlockedPartners"
+            )
+
+            guard
+                uid != nil,
+                firebaseAuthService.currentUserID == uid
+            else {
+                blockedPartners = []
+                return
+            }
+
+            guard let rows =
+                response["blockedPartners"] as? [[String: Any]]
+            else {
+                throw NSError(
+                    domain: "LumoriSafety",
+                    code: 2,
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "Unable to load blocked accounts."
+                    ]
+                )
+            }
+
+            blockedPartners = rows.compactMap { row in
+
+                guard let id =
+                    row["partnerUID"] as? String
+                else {
+                    return nil
+                }
+
+                return BlockedPartner(
+                    id: id,
+                    name:
+                        row["displayName"] as? String
+                        ?? "Partner"
+                )
+            }
+
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    private func block(_ partner: PartnerConnection) async {
+
+        guard !isBusy else { return }
+
+        let uid = firebaseAuthService.currentUserID
+
+        isBusy = true
+
+        do {
+            let response = try await request(
+                "blockLumoriPartner",
+                data: ["partnerUID": partner.partnerID]
+            )
+
+            guard response["blocked"] as? Bool == true else {
+                throw NSError(
+                    domain: "LumoriSafety",
+                    code: 3,
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "Block could not be confirmed."
+                    ]
+                )
+            }
+
+            guard
+                uid != nil,
+                firebaseAuthService.currentUserID == uid
+            else {
+                isBusy = false
+                return
+            }
+
+            partnerBeaconStore.stopListening()
+            connectionStore.disconnect()
+
+            isBusy = false
+
+            await reloadBlockedPartners()
+
+            message = "Partner blocked."
+
+        } catch {
+            isBusy = false
+            message = error.localizedDescription
+        }
+    }
+
+    private func unblock(_ partner: BlockedPartner) async {
+
+        guard !isBusy else { return }
+
+        let uid = firebaseAuthService.currentUserID
+
+        isBusy = true
+
+        do {
+            let response = try await request(
+                "unblockLumoriPartner",
+                data: ["partnerUID": partner.id]
+            )
+
+            guard response["unblocked"] as? Bool == true else {
+                throw NSError(
+                    domain: "LumoriSafety",
+                    code: 4,
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "Unblock could not be confirmed."
+                    ]
+                )
+            }
+
+            guard
+                uid != nil,
+                firebaseAuthService.currentUserID == uid
+            else {
+                isBusy = false
+                blockedPartners = []
+                return
+            }
+
+            isBusy = false
+
+            await reloadBlockedPartners()
+
+            message =
+                "Account unblocked. Your connection has not been restored."
+
+        } catch {
+            isBusy = false
+            message = error.localizedDescription
+        }
+    }
+
+    private func submitReport() async {
+
+        guard
+            !isBusy,
+            let partner = reportTarget
+        else {
+            return
+        }
+
+        let uid = firebaseAuthService.currentUserID
+
+        isBusy = true
+        defer { isBusy = false }
+
+        var data: [String: Any] = [
+            "partnerUID": partner.partnerID,
+            "category": category,
+            "details": details
+        ]
+
+        if includeBeacon, let reportBeaconID {
+            data["beaconID"] = reportBeaconID
+        }
+
+        do {
+            let response = try await request(
+                "reportLumoriPartner",
+                data: data
+            )
+
+            guard response["accepted"] as? Bool == true else {
+                throw NSError(
+                    domain: "LumoriSafety",
+                    code: 5,
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "Report could not be confirmed."
+                    ]
+                )
+            }
+
+            guard
+                uid != nil,
+                firebaseAuthService.currentUserID == uid
+            else {
+                return
+            }
+
+            isReporting = false
+            reportTarget = nil
+            details = ""
+
+            message =
+                "Your report has been submitted for review."
+
+        } catch {
+            isReporting = false
+            message = error.localizedDescription
+        }
+    }
 }

@@ -624,6 +624,47 @@ async function processDeletion(
       );
     }
 
+    // MARK: Remove Safety Blocks
+
+    for (const field of ["blockerUID", "blockedUID"]) {
+
+      while (true) {
+
+        await verifyLease();
+
+        const blocks = await db
+          .collection("safetyBlocks")
+          .where(field, "==", uid)
+          .limit(BATCH_SIZE)
+          .get();
+
+        if (blocks.empty) {
+          break;
+        }
+
+        for (const block of blocks.docs) {
+
+          await guardedTransaction(
+            async transaction => {
+
+              const current =
+                await transaction.get(block.ref);
+
+              if (
+                current.exists &&
+                current.data()[field] === uid
+              ) {
+                transaction.delete(block.ref);
+              }
+            }
+          );
+        }
+      }
+    }
+
+    // Safety reports are separate moderation records.
+    // They require a documented retention process.
+
     // MARK: Remove User Profile And Devices
 
     await verifyLease();

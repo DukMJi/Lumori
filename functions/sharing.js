@@ -16,6 +16,10 @@ const {
   calendarDay,
 } = require("./security");
 
+const { validateSharedContent } = require("./contentSafety");
+
+const { hasBlockBetween } = require("./safety");
+
 // MARK: - Input Validation
 
 function cleanText(value, maximum) {
@@ -291,6 +295,12 @@ exports.shareLumoriBeacon = onCall(
             );
 
           if (
+            await hasBlockBetween(
+              db,
+              transaction,
+              uid,
+              partnerUID
+            ) ||
             partner.data.connectionID !==
             connectionRef.id
           ) {
@@ -300,6 +310,14 @@ exports.shareLumoriBeacon = onCall(
               "Your connection is unavailable."
             );
           }
+        }
+
+        // Screen partner-facing content before saving.
+        // Rejected content does not consume the daily allowance.
+        // Unpaired personal entries remain private.
+
+        if (connectionRef !== null) {
+          validateSharedContent(beaconInput);
         }
 
         // MARK: Build Canonical Beacon

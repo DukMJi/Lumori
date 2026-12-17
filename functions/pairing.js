@@ -19,6 +19,8 @@ const {
   readActiveUser,
 } = require("./security");
 
+const { hasBlockBetween } = require("./safety");
+
 // MARK: - Configuration
 
 const WINDOW_MS = 15 * 60 * 1000;
@@ -359,6 +361,17 @@ exports.joinLumoriPairingCode = onCall(
           creatorState.data()?.connectionID !==
             connectionRef.id
         ) {
+          return reject();
+        }
+
+        // Reject pairing if either account blocked the other.
+
+        if (await hasBlockBetween(
+          db,
+          transaction,
+          uid,
+          invitation.ownerID
+        )) {
           return reject();
         }
 

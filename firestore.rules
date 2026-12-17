@@ -116,6 +116,16 @@ service cloud.firestore {
         );
     }
 
+    // MARK: - Content Safety
+
+    match /safetyBlocks/{blockID} {
+      allow read, write: if false;
+    }
+
+    match /safetyReports/{reportID} {
+      allow read, write: if false;
+    }
+
     // MARK: - Account Deletion
 
     // Deletion records are managed exclusively by

@@ -58,3 +58,20 @@ exports.createLumoriPairingCode =
 exports.joinLumoriPairingCode =
   joinLumoriPairingCode;
 
+
+
+// MARK: - Content Safety
+
+const safety = require("./safety");
+
+exports.blockLumoriPartner =
+  safety.blockLumoriPartner;
+
+exports.unblockLumoriPartner =
+  safety.unblockLumoriPartner;
+
+exports.listLumoriBlockedPartners =
+  safety.listLumoriBlockedPartners;
+
+exports.reportLumoriPartner =
+  safety.reportLumoriPartner;
